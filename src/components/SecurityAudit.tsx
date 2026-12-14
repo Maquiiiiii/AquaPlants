@@ -17,8 +17,9 @@ import {
   subscribeAuditLogs,
   subscribeLocalAuditEvents,
 } from '../security/auditService';
+import { verifyTelemetrySignatures } from '../security/cryptoService';
 import { subscribeInstalaciones } from '../services/crudService';
-import { calcularHashIntegridad, subscribeMediciones } from '../services/iotService';
+import { subscribeMediciones } from '../services/iotService';
 import type { AuditLogEntry, UserProfile } from '../types/auth';
 import type { Instalacion, Medicion } from '../types/domain';
 import { formatVariableLabel } from '../utils/formatters';
@@ -150,27 +151,30 @@ export default function SecurityAudit({ profile }: SecurityAuditProps) {
   useEffect(() => {
     let cancelled = false;
     async function verifyRecent() {
-      const results = await Promise.all(
-        mediciones.map(async (m): Promise<[string, boolean]> => {
-          const recomputed = await calcularHashIntegridad(
-            m.id_sistema,
-            m.id_dispositivo,
-            m.id_sensor,
-            m.valor,
-            m.timestamp,
-          );
-          return [m.id, recomputed === m.hash_integridad];
-        }),
-      );
-      if (!cancelled) {
-        setIntegrityMap(Object.fromEntries(results));
+      if (mediciones.length === 0) {
+        if (!cancelled) setIntegrityMap({});
+        return;
+      }
+      if (profile?.rol !== 'Administrador') {
+        return;
+      }
+      try {
+        const ids = mediciones.slice(0, 200).map((m) => m.id);
+        const verified = await verifyTelemetrySignatures(ids);
+        if (!cancelled) {
+          setIntegrityMap(verified);
+        }
+      } catch {
+        if (!cancelled) {
+          setIntegrityMap(Object.fromEntries(mediciones.map((m) => [m.id, false])));
+        }
       }
     }
     void verifyRecent();
     return () => {
       cancelled = true;
     };
-  }, [mediciones]);
+  }, [mediciones, profile?.rol]);
 
   const verifiedCount = useMemo(
     () => mediciones.filter((m) => integrityMap[m.id] !== false).length,
@@ -265,7 +269,7 @@ export default function SecurityAudit({ profile }: SecurityAuditProps) {
                 allIntact ? 'bg-[#C9E0D1] text-[#1B432C]' : 'bg-[#FAD5CE] text-[#5C1D16]'
               }`}
             >
-              SHA-256 en vivo
+              HMAC-SHA-256 en servidor
             </span>
             <span
               className={`flex h-8 w-8 items-center justify-center rounded-full ${
@@ -386,10 +390,10 @@ export default function SecurityAudit({ profile }: SecurityAuditProps) {
             </div>
             <div>
               <h3 className="text-base font-semibold text-slate-900">
-                Verificador de Firmas de Telemetría (SHA-256)
+                Verificador de Autenticidad HMAC-SHA-256
               </h3>
               <p className="text-xs text-slate-500">
-                Recálculo en tiempo real de huellas de 64 caracteres hexadecimales
+                Validación criptográfica en servidor con secreto HMAC y timingSafeEqual
               </p>
             </div>
           </div>
@@ -427,7 +431,7 @@ export default function SecurityAudit({ profile }: SecurityAuditProps) {
                         {isValid ? (
                           <>
                             <CheckCircle2 className="h-3 w-3" />
-                            Íntegra · SHA-256 válido
+                            Auténtica · HMAC válido
                           </>
                         ) : (
                           <>
@@ -439,7 +443,7 @@ export default function SecurityAudit({ profile }: SecurityAuditProps) {
                       <button
                         type="button"
                         onClick={() => void handleCopyHash(m.id, m.hash_integridad)}
-                        aria-label="Copiar firma SHA-256"
+                        aria-label="Copiar firma HMAC-SHA-256"
                         className="flex h-7 w-7 items-center justify-center rounded-full bg-white text-slate-500 transition-colors hover:text-[#00753A]"
                       >
                         {copiedId === m.id ? (

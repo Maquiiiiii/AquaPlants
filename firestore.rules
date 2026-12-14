@@ -364,17 +364,17 @@ service cloud.firestore {
       allow write: if isAdmin();
     }
 
-    // Módulo 3: Telemetría IoT inmutable (lectura y creación autenticada, integridad histórica)
+    // Módulo 3: Telemetría IoT inmutable (escritura exclusiva desde backend con firma HMAC-SHA-256)
     match /mediciones/{docId} {
       allow read: if isAuthenticated();
-      allow create: if isAuthenticated() && isValidMedicion(request.resource.data);
+      allow create: if false;
       allow update, delete: if false;
     }
 
-    // Módulo 3: Alertas por superación de umbrales (solo Admin o Encargado de cultivo pueden cambiar estado)
+    // Módulo 3: Alertas por superación de umbrales (creación exclusiva desde backend; Admin o Encargado pueden cambiar estado)
     match /alertas/{docId} {
       allow read: if isAuthenticated();
-      allow create: if isAuthenticated() && isValidAlerta(request.resource.data);
+      allow create: if false;
       allow update: if (isAdmin() || hasRole('Encargado de cultivo')) && isValidAlertaUpdate();
       allow delete: if false;
     }

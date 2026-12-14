@@ -136,6 +136,42 @@ export async function rotateServerMasterKeys(): Promise<CryptoRotateResult> {
   });
 }
 
+export interface TelemetryIngestInput {
+  id_sensor: string;
+  valor: number;
+  timestamp?: string;
+  estado_conexion?: 'En línea' | 'Sincronizado Offline';
+}
+
+export async function ingestTelemetryMeasurements<TResult>(
+  measurements: TelemetryIngestInput[],
+): Promise<TResult[]> {
+  if (measurements.length === 0) {
+    return [];
+  }
+  const response = await callCryptoApi<{ results: TResult[] }>('/api/telemetry/ingest', {
+    method: 'POST',
+    body: { measurements },
+  });
+  return response.results;
+}
+
+export async function verifyTelemetrySignatures(
+  medicionIds: string[],
+): Promise<Record<string, boolean>> {
+  if (medicionIds.length === 0) {
+    return {};
+  }
+  const response = await callCryptoApi<{ results: Record<string, boolean> }>(
+    '/api/telemetry/verify',
+    {
+      method: 'POST',
+      body: { medicionIds },
+    },
+  );
+  return response.results;
+}
+
 /**
  * Genera el digest hexadecimal en minúsculas usando SHA-256.
  */

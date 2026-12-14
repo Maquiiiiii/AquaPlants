@@ -7,13 +7,13 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { logAuditEvent, subscribeAuditLogs } from '../security/auditService';
+import { verifyTelemetrySignatures } from '../security/cryptoService';
 import {
   subscribeCultivos,
   subscribeInstalaciones,
   subscribeSensores,
 } from '../services/crudService';
 import {
-  calcularHashIntegridad,
   subscribeAlertas,
   subscribeMediciones,
 } from '../services/iotService';
@@ -158,27 +158,35 @@ export default function ManagementReport({
   useEffect(() => {
     let cancelled = false;
     async function verifyAll() {
-      const checks = await Promise.all(
-        mediciones.map(async (m) => {
-          const hash = await calcularHashIntegridad(
-            m.id_sistema,
-            m.id_dispositivo,
-            m.id_sensor,
-            m.valor,
-            m.timestamp,
+      if (mediciones.length === 0) {
+        if (!cancelled) setVerifiedCount(0);
+        return;
+      }
+      if (profile?.rol !== 'Administrador') {
+        if (!cancelled) {
+          setVerifiedCount(
+            mediciones.filter((m) => /^[a-f0-9]{64}$/.test(m.hash_integridad)).length,
           );
-          return hash === m.hash_integridad;
-        }),
-      );
-      if (!cancelled) {
-        setVerifiedCount(checks.filter(Boolean).length);
+        }
+        return;
+      }
+      try {
+        const ids = mediciones.slice(0, 200).map((m) => m.id);
+        const results = await verifyTelemetrySignatures(ids);
+        if (!cancelled) {
+          setVerifiedCount(Object.values(results).filter(Boolean).length);
+        }
+      } catch {
+        if (!cancelled) {
+          setVerifiedCount(0);
+        }
       }
     }
     void verifyAll();
     return () => {
       cancelled = true;
     };
-  }, [mediciones]);
+  }, [mediciones, profile?.rol]);
 
   const variableStats = useMemo<VariableStats[]>(() => {
     return TIPOS_VARIABLE.map((tv) => {

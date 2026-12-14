@@ -1,20 +1,17 @@
 import {
-  addDoc,
   collection,
   doc,
-  getDocs,
   limit,
   onSnapshot,
   orderBy,
   query,
   updateDoc,
-  where,
   type Unsubscribe,
 } from 'firebase/firestore';
 import { db } from '../firebase/config';
 import { logAuditEvent } from '../security/auditService';
 import {
-  generateSHA256Hash,
+  ingestTelemetryMeasurements,
   sanitizeInput,
 } from '../security/cryptoService';
 import {
@@ -25,13 +22,11 @@ import type { CrudActor } from './crudService';
 import {
   ESTADOS_ALERTA,
   ESTADOS_MEDICION,
-  ESTADOS_SENSOR,
   NIVELES_ALERTA,
   TIPOS_VARIABLE,
   type Alerta,
   type EstadoAlerta,
   type EstadoMedicion,
-  type EstadoSensor,
   type Medicion,
   type NivelAlerta,
   type Sensor,
@@ -84,175 +79,30 @@ export function generarValorNormalAleatorio(umbralMin: number, umbralMax: number
 }
 
 /**
- * Calcula el hash SHA-256 de integridad sobre:
- * `${id_sistema}|${id_dispositivo}|${id_sensor}|${valor}|${timestamp}`
- */
-export async function calcularHashIntegridad(
-  idSistema: string,
-  idDispositivo: string,
-  idSensor: string,
-  valor: number,
-  timestamp: string,
-): Promise<string> {
-  const payload = `${idSistema}|${idDispositivo}|${idSensor}|${valor}|${timestamp}`;
-  return generateSHA256Hash(payload);
-}
-
-async function fetchSensorByCode(idSensor: string): Promise<Sensor> {
-  const firestore = requireFirestore();
-  const cleanSensorCode = sanitizeInput(idSensor);
-  if (!cleanSensorCode) {
-    throw new Error('Debes seleccionar un sensor válido.');
-  }
-
-  const q = query(collection(firestore, 'sensores'), where('id_sensor', '==', cleanSensorCode));
-  const snap = await getDocs(q);
-  if (snap.empty) {
-    throw new Error(`El sensor "${cleanSensorCode}" no existe en Firestore.`);
-  }
-
-  const docSnap = snap.docs[0];
-  const data = docSnap.data();
-  const tipo: TipoVariable = isValidEnum(data.tipo_variable, TIPOS_VARIABLE)
-    ? data.tipo_variable
-    : 'caudal';
-  const estado: EstadoSensor = isValidEnum(data.estado, ESTADOS_SENSOR)
-    ? data.estado
-    : 'Activo';
-
-  return {
-    id: docSnap.id,
-    id_sensor: String(data.id_sensor ?? ''),
-    id_sistema: String(data.id_sistema ?? ''),
-    id_dispositivo: String(data.id_dispositivo ?? ''),
-    tipo_variable: tipo,
-    unidad: String(data.unidad ?? ''),
-    umbral_min: Number(data.umbral_min ?? 0),
-    umbral_max: Number(data.umbral_max ?? 0),
-    estado,
-  };
-}
-
-function evaluarUmbralSensor(
-  sensor: Sensor,
-  valor: number,
-): { umbralSuperado: string; nivel: NivelAlerta; mensaje: string } | null {
-  const belowMin = valor < sensor.umbral_min;
-  const aboveMax = valor > sensor.umbral_max;
-
-  if (!belowMin && !aboveMax) {
-    return null;
-  }
-
-  const threshold = belowMin ? sensor.umbral_min : sensor.umbral_max;
-  const span = Math.max(Math.abs(sensor.umbral_max - sensor.umbral_min), 1);
-  const base = Math.abs(threshold) > 0 ? Math.abs(threshold) : span;
-  const desvioRelativo = Math.abs(valor - threshold) / base;
-  const nivel: NivelAlerta = desvioRelativo > 0.2 ? 'Crítica' : 'Advertencia';
-
-  const umbralSuperado = belowMin
-    ? `Mínimo (${sensor.umbral_min})`
-    : `Máximo (${sensor.umbral_max})`;
-
-  const direccion = belowMin ? 'debajo del mínimo' : 'encima del máximo';
-  const mensaje = `Sensor ${sensor.id_sensor} (${sensor.tipo_variable}) registró ${valor} ${sensor.unidad}, por ${direccion} (${threshold} ${sensor.unidad}).`;
-
-  return {
-    umbralSuperado,
-    nivel,
-    mensaje,
-  };
-}
-
-async function actualizarEstadoInstalacion(idSistema: string, timestamp: string): Promise<void> {
-  const firestore = requireFirestore();
-  try {
-    const q = query(collection(firestore, 'instalaciones'), where('id_sistema', '==', idSistema));
-    const snap = await getDocs(q);
-    if (snap.empty) {
-      return;
-    }
-    await updateDoc(doc(firestore, 'instalaciones', snap.docs[0].id), {
-      ultima_comunicacion: timestamp,
-      estado_conexion: 'En línea',
-    });
-  } catch {
-    // Roles distintos a Administrador pueden no tener permiso de actualización sobre instalaciones;
-    // la telemetría y alertas siguen registrándose normalmente.
-  }
-}
-
-/**
- * Procesa una medición IoT: valida sensor y número finito, evalúa umbrales y crea alerta si aplica,
- * firma con SHA-256, persiste en `mediciones` y actualiza última comunicación en `instalaciones`.
+ * Envía una medición IoT al backend (`/api/telemetry/ingest`) para validación,
+ * evaluación de umbrales, firma HMAC-SHA-256 y persistencia en Firestore.
  */
 export async function procesarMedicion(
   input: ProcesarMedicionInput,
 ): Promise<ProcesarMedicionResult> {
-  const firestore = requireFirestore();
-
   if (typeof input.valor !== 'number' || !Number.isFinite(input.valor)) {
     throw new Error('El valor de la medición debe ser un número finito válido.');
   }
 
-  const sensor = await fetchSensorByCode(input.id_sensor);
-  const timestamp = input.timestamp ?? new Date().toISOString();
-  const estadoConexion: EstadoMedicion = input.estado_conexion ?? 'En línea';
-  const evaluacion = evaluarUmbralSensor(sensor, input.valor);
-  const alertaActiva = evaluacion !== null;
+  const results = await ingestTelemetryMeasurements<ProcesarMedicionResult>([
+    {
+      id_sensor: input.id_sensor,
+      valor: input.valor,
+      timestamp: input.timestamp,
+      estado_conexion: input.estado_conexion ?? 'En línea',
+    },
+  ]);
 
-  const hashIntegridad = await calcularHashIntegridad(
-    sensor.id_sistema,
-    sensor.id_dispositivo,
-    sensor.id_sensor,
-    input.valor,
-    timestamp,
-  );
-
-  const medicionPayload = {
-    id_sistema: sensor.id_sistema,
-    id_dispositivo: sensor.id_dispositivo,
-    id_sensor: sensor.id_sensor,
-    tipo_variable: sensor.tipo_variable,
-    valor: input.valor,
-    unidad: sensor.unidad,
-    timestamp,
-    estado_conexion: estadoConexion,
-    alerta: alertaActiva,
-    hash_integridad: hashIntegridad,
-  };
-
-  const medicionRef = await addDoc(collection(firestore, 'mediciones'), medicionPayload);
-
-  let alertaCreada: Alerta | null = null;
-  if (evaluacion) {
-    const alertaPayload = {
-      id_sistema: sensor.id_sistema,
-      id_sensor: sensor.id_sensor,
-      tipo_variable: sensor.tipo_variable,
-      valor_registrado: input.valor,
-      umbral_superado: evaluacion.umbralSuperado,
-      mensaje: evaluacion.mensaje,
-      nivel: evaluacion.nivel,
-      estado: 'Activa' as const,
-      timestamp,
-    };
-    const alertaRef = await addDoc(collection(firestore, 'alertas'), alertaPayload);
-    alertaCreada = {
-      id: alertaRef.id,
-      ...alertaPayload,
-    };
+  if (!results[0]) {
+    throw new Error('El servidor no retornó la medición procesada.');
   }
 
-  await actualizarEstadoInstalacion(sensor.id_sistema, timestamp);
-
-  return {
-    medicion: {
-      id: medicionRef.id,
-      ...medicionPayload,
-    },
-    alertaCreada,
-  };
+  return results[0];
 }
 
 // ============================================================================
