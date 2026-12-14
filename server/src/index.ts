@@ -19,6 +19,12 @@ import {
   encryptWithKeyRing,
   loadKeyRingFromEnv,
 } from './cryptoEngine.js';
+import { loadTelemetryHmacSecret } from './hmacEngine.js';
+import {
+  ingestTelemetryBatch,
+  verifyTelemetryBatch,
+  type IngestMeasurementInput,
+} from './telemetryService.js';
 
 dotenv.config();
 
@@ -35,6 +41,7 @@ const ALL_AUTHENTICATED_ROLES: readonly UserRole[] = [
 ];
 
 const keyRing = loadKeyRingFromEnv(process.env);
+const telemetryHmacSecret = loadTelemetryHmacSecret(process.env);
 initFirebaseAdmin();
 
 const app = express();
@@ -235,6 +242,95 @@ app.post(
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Error durante la rotación de claves.';
+      res.status(500).json({ error: message });
+    }
+  },
+);
+
+/**
+ * Ingesta y firma HMAC-SHA-256 de mediciones IoT en servidor (solo Administrador).
+ */
+app.post(
+  '/api/telemetry/ingest',
+  requireRole(['Administrador']),
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const body = req.body as { measurements?: unknown };
+      if (
+        !Array.isArray(body?.measurements) ||
+        body.measurements.length === 0 ||
+        body.measurements.length > 100
+      ) {
+        res.status(400).json({
+          error: 'Se requiere "measurements" (arreglo de 1 a 100 mediciones).',
+        });
+        return;
+      }
+
+      const validated: IngestMeasurementInput[] = [];
+      for (const item of body.measurements) {
+        if (!item || typeof item !== 'object') {
+          res.status(400).json({ error: 'Cada medición debe ser un objeto válido.' });
+          return;
+        }
+        const candidate = item as Record<string, unknown>;
+        if (
+          typeof candidate.id_sensor !== 'string' ||
+          candidate.id_sensor.trim().length === 0 ||
+          typeof candidate.valor !== 'number' ||
+          !Number.isFinite(candidate.valor)
+        ) {
+          res.status(400).json({
+            error: 'Cada medición requiere "id_sensor" (texto) y "valor" (número finito).',
+          });
+          return;
+        }
+
+        validated.push({
+          id_sensor: candidate.id_sensor.trim(),
+          valor: candidate.valor,
+          timestamp: typeof candidate.timestamp === 'string' ? candidate.timestamp : undefined,
+          estado_conexion:
+            candidate.estado_conexion === 'Sincronizado Offline'
+              ? 'Sincronizado Offline'
+              : 'En línea',
+        });
+      }
+
+      const results = await ingestTelemetryBatch(validated, telemetryHmacSecret);
+      res.status(201).json({ results });
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Error al procesar la ingesta de telemetría.';
+      res.status(400).json({ error: message });
+    }
+  },
+);
+
+/**
+ * Verifica en servidor la autenticidad HMAC-SHA-256 de mediciones almacenadas en Firestore (solo Administrador).
+ */
+app.post(
+  '/api/telemetry/verify',
+  requireRole(['Administrador']),
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const body = req.body as { medicionIds?: unknown };
+      if (!Array.isArray(body?.medicionIds) || body.medicionIds.length > 200) {
+        res.status(400).json({
+          error: 'Se requiere "medicionIds" (arreglo de hasta 200 IDs).',
+        });
+        return;
+      }
+
+      const ids = body.medicionIds.filter(
+        (id): id is string => typeof id === 'string' && id.trim().length > 0,
+      );
+      const results = await verifyTelemetryBatch(ids, telemetryHmacSecret);
+      res.json({ results, algorithm: 'HMAC-SHA-256' });
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Error al verificar firmas HMAC-SHA-256.';
       res.status(500).json({ error: message });
     }
   },
