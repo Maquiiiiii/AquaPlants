@@ -414,9 +414,10 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
 
+    // Dispositivos IoT: lectura exclusiva de Administrador, escritura exclusiva desde backend (protege api_key_hash)
     match /dispositivos/{docId} {
-      allow read: if isAuthenticated();
-      allow write: if isAdmin();
+      allow read: if isAdmin();
+      allow write: if false;
     }
 
     // Módulo 3: Telemetría IoT inmutable (escritura exclusiva desde backend; lectura granular por instalación)

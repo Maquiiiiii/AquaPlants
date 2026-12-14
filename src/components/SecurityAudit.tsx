@@ -56,6 +56,8 @@ const ACTION_LABELS: Record<string, string> = {
   CAMBIO_ROL_USUARIO: 'Cambio de rol de usuario',
   ACTUALIZAR_ASIGNACIONES_USUARIO: 'Actualización de asignaciones',
   CUENTA_BLOQUEADA: 'Cuenta bloqueada por fuerza bruta',
+  REGISTRAR_DISPOSITIVO_IOT: 'Registro de dispositivo IoT',
+  REVOCAR_DISPOSITIVO_IOT: 'Revocación de dispositivo IoT',
 };
 
 const MONTH_NAMES_ES = [
