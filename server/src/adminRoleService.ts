@@ -1,4 +1,4 @@
-import crypto from 'node:crypto';
+import { buildServerAuditEntry } from './auditEngine.js';
 import { getAdminFirestore, type AuthenticatedUser, type UserRole } from './authMiddleware.js';
 
 const ALLOWED_ROLES: readonly UserRole[] = [
@@ -68,6 +68,7 @@ export async function assignUserRoleByAdmin(
   actor: AuthenticatedUser,
   targetUid: string,
   nextRolInput: unknown,
+  auditHmacSecret: string,
 ): Promise<AssignUserRoleResult> {
   const cleanTargetUid = targetUid.trim();
   const firestore = getAdminFirestore();
@@ -97,25 +98,18 @@ export async function assignUserRoleByAdmin(
     activeAdminCount: adminsSnap.size,
   });
 
-  const timestamp = new Date().toISOString();
   const targetEmail = String(targetData.email ?? cleanTargetUid);
   const detalle = `Cambio de rol para ${targetEmail} (${cleanTargetUid}): ${previousRol} -> ${validatedRol}`;
-  const hashEvento = crypto
-    .createHash('sha256')
-    .update(`${actor.uid}|CAMBIO_ROL_USUARIO|${detalle}|${timestamp}`)
-    .digest('hex');
+  const auditEntry = buildServerAuditEntry(
+    actor,
+    'CAMBIO_ROL_USUARIO',
+    detalle,
+    auditHmacSecret,
+  );
 
   const batch = firestore.batch();
   batch.update(targetRef, { rol: validatedRol });
-  batch.set(firestore.collection('audit_logs').doc(), {
-    uid: actor.uid,
-    email: actor.email,
-    rol: actor.rol,
-    accion: 'CAMBIO_ROL_USUARIO',
-    detalle,
-    timestamp,
-    hash_evento: hashEvento,
-  });
+  batch.set(firestore.collection('audit_logs').doc(), auditEntry);
 
   await batch.commit();
 

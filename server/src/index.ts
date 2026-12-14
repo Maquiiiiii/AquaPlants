@@ -1,4 +1,3 @@
-import crypto from 'node:crypto';
 import cors from 'cors';
 import dotenv from 'dotenv';
 import express, { type Response } from 'express';
@@ -26,6 +25,14 @@ import {
   type IngestMeasurementInput,
 } from './telemetryService.js';
 import { assignUserRoleByAdmin } from './adminRoleService.js';
+import {
+  buildServerAuditEntry,
+  canRoleRecordAuditAction,
+  isAllowedClientAuditAction,
+  loadAuditHmacSecret,
+  recordServerAuditEvent,
+  verifyAuditLogsBatch,
+} from './auditEngine.js';
 
 dotenv.config();
 
@@ -43,6 +50,7 @@ const ALL_AUTHENTICATED_ROLES: readonly UserRole[] = [
 
 const keyRing = loadKeyRingFromEnv(process.env);
 const telemetryHmacSecret = loadTelemetryHmacSecret(process.env);
+const auditHmacSecret = loadAuditHmacSecret(process.env);
 initFirebaseAdmin();
 
 const app = express();
@@ -215,23 +223,16 @@ app.post(
 
       if (rotated > 0) {
         const actor = req.authUser!;
-        const timestamp = new Date().toISOString();
         const detalle = `Rotación criptográfica ejecutada hacia ${keyRing.activeVersion}: ${rotated}/${inspected} instalaciones re-cifradas`;
-        const hashEvento = crypto
-          .createHash('sha256')
-          .update(`${actor.uid}|ROTACION_CLAVE_MAESTRA|${detalle}|${timestamp}`)
-          .digest('hex');
+        const auditEntry = buildServerAuditEntry(
+          actor,
+          'ROTACION_CLAVE_MAESTRA',
+          detalle,
+          auditHmacSecret,
+        );
 
         const auditRef = firestore.collection('audit_logs').doc();
-        batch.set(auditRef, {
-          uid: actor.uid,
-          email: actor.email,
-          rol: actor.rol,
-          accion: 'ROTACION_CLAVE_MAESTRA',
-          detalle,
-          timestamp,
-          hash_evento: hashEvento,
-        });
+        batch.set(auditRef, auditEntry);
 
         await batch.commit();
       }
@@ -347,13 +348,84 @@ app.patch(
     try {
       const targetUid = typeof req.params.uid === 'string' ? req.params.uid : '';
       const body = req.body as { rol?: unknown };
-      const result = await assignUserRoleByAdmin(req.authUser!, targetUid, body?.rol);
+      const result = await assignUserRoleByAdmin(
+        req.authUser!,
+        targetUid,
+        body?.rol,
+        auditHmacSecret,
+      );
       res.json(result);
     } catch (error) {
       const message =
         error instanceof Error ? error.message : 'Error al actualizar el rol del usuario.';
       const status = message.includes('no existe') ? 404 : 400;
       res.status(status).json({ error: message });
+    }
+  },
+);
+
+/**
+ * Registra un evento de auditoría autenticado con catálogo cerrado por rol y firma HMAC-SHA-256.
+ * La identidad, el rol autoritativo y el timestamp se estampan exclusivamente en el servidor.
+ */
+app.post(
+  '/api/audit/events',
+  requireRole(ALL_AUTHENTICATED_ROLES),
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const actor = req.authUser!;
+      const body = req.body as { accion?: unknown; detalle?: unknown };
+
+      if (!isAllowedClientAuditAction(body?.accion)) {
+        res.status(400).json({
+          error: 'Acción de auditoría no permitida o fuera del catálogo autorizado.',
+        });
+        return;
+      }
+
+      if (!canRoleRecordAuditAction(actor.rol, body.accion)) {
+        res.status(403).json({
+          error: `Acceso denegado: el rol "${actor.rol}" no está autorizado para registrar "${body.accion}".`,
+        });
+        return;
+      }
+
+      const detalle = typeof body?.detalle === 'string' ? body.detalle : '';
+      const entry = await recordServerAuditEvent(actor, body.accion, detalle, auditHmacSecret);
+      res.status(201).json({ entry });
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Error al registrar evento de auditoría.';
+      res.status(500).json({ error: message });
+    }
+  },
+);
+
+/**
+ * Verifica en servidor la autenticidad HMAC-SHA-256 de registros en `audit_logs` (solo Administrador).
+ */
+app.post(
+  '/api/audit/verify',
+  requireRole(['Administrador']),
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const body = req.body as { logIds?: unknown };
+      if (!Array.isArray(body?.logIds) || body.logIds.length > 200) {
+        res.status(400).json({
+          error: 'Se requiere "logIds" (arreglo de hasta 200 IDs).',
+        });
+        return;
+      }
+
+      const ids = body.logIds.filter(
+        (id): id is string => typeof id === 'string' && id.trim().length > 0,
+      );
+      const results = await verifyAuditLogsBatch(ids, auditHmacSecret);
+      res.json({ results, algorithm: 'HMAC-SHA-256' });
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Error al verificar eventos de auditoría.';
+      res.status(500).json({ error: message });
     }
   },
 );
