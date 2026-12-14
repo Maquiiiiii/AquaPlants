@@ -84,7 +84,18 @@ interface DashboardMonitorProps {
   userEmail: string;
 }
 
-type ChartTimePreset = 'global' | '1d' | '3d' | '7d' | '14d' | '30d' | 'custom';
+type ChartTimePreset =
+  | 'global'
+  | '1h'
+  | '3h'
+  | '6h'
+  | '12h'
+  | '1d'
+  | '3d'
+  | '7d'
+  | '14d'
+  | '30d'
+  | 'custom';
 type ChartPointSeverity = 'optimo' | 'advertencia' | 'critica';
 
 interface ChartPoint {
@@ -341,9 +352,11 @@ export default function DashboardMonitor({
     new Date().toISOString().slice(0, 10),
   );
 
-  // Filtro temporal local del gráfico de Tendencia de Telemetría IoT
+  // Filtro temporal y sensor local del gráfico de Tendencia de Telemetría IoT
+  const [chartSensorId, setChartSensorId] = useState<string>('');
   const [chartTimePreset, setChartTimePreset] = useState<ChartTimePreset>('global');
-  const [chartCustomMode, setChartCustomMode] = useState<'days' | 'dates'>('days');
+  const [chartCustomMode, setChartCustomMode] = useState<'hours' | 'days' | 'dates'>('days');
+  const [chartCustomHours, setChartCustomHours] = useState<string>('6');
   const [chartCustomDays, setChartCustomDays] = useState<string>('7');
   const [chartCustomStart, setChartCustomStart] = useState(() => {
     const d = new Date(Date.now() - 7 * 86_400_000);
@@ -576,18 +589,25 @@ export default function DashboardMonitor({
     ? filterSensor
     : 'Todos';
 
-  // Lote seguro para "Resolver todas": solo alertas del mismo sensor o misma instalación filtrada
+  // Alertas activas visibles según los filtros globales del Dashboard
+  const filteredActiveAlerts = useMemo(() => {
+    return resumen.alertasActivas.filter((a) => {
+      const matchSys = filterSistema === 'Todas' || a.id_sistema === filterSistema;
+      const matchSen =
+        effectiveSensorFilter === 'Todos' || a.id_sensor === effectiveSensorFilter;
+      return matchSys && matchSen;
+    });
+  }, [resumen.alertasActivas, filterSistema, effectiveSensorFilter]);
+
+  // Lote seguro para "Resolver lote": coincide exactamente con las alertas visibles del alcance filtrado
   const batchResolvableAlerts = useMemo(() => {
-    if (resumen.alertasActivas.length <= 1) return [] as Alerta[];
-    if (effectiveSensorFilter !== 'Todos') {
-      return resumen.alertasActivas.filter((a) => a.id_sensor === effectiveSensorFilter);
+    if (filteredActiveAlerts.length <= 1) return [] as Alerta[];
+    if (effectiveSensorFilter !== 'Todos' || filterSistema !== 'Todas') {
+      return filteredActiveAlerts;
     }
-    if (filterSistema !== 'Todas') {
-      return resumen.alertasActivas.filter((a) => a.id_sistema === filterSistema);
-    }
-    const uniqueSensors = new Set(resumen.alertasActivas.map((a) => a.id_sensor));
-    return uniqueSensors.size === 1 ? resumen.alertasActivas : [];
-  }, [resumen.alertasActivas, effectiveSensorFilter, filterSistema]);
+    const uniqueSensors = new Set(filteredActiveAlerts.map((a) => a.id_sensor));
+    return uniqueSensors.size === 1 ? filteredActiveAlerts : [];
+  }, [filteredActiveAlerts, effectiveSensorFilter, filterSistema]);
 
   const hasActiveFilters =
     filterSistema !== 'Todas' ||
@@ -620,6 +640,7 @@ export default function DashboardMonitor({
 
   const { chartTimeBounds, chartTimeError } = useMemo(() => {
     const effectiveNowMs = clockTickMs + serverOffsetMs;
+    const hourMs = 3_600_000;
     const dayMs = 86_400_000;
 
     if (chartTimePreset === 'global') {
@@ -646,6 +667,19 @@ export default function DashboardMonitor({
     }
 
     if (chartTimePreset === 'custom') {
+      if (chartCustomMode === 'hours') {
+        const parsedHours = Number(chartCustomHours);
+        if (!Number.isInteger(parsedHours) || parsedHours < 1 || parsedHours > 72) {
+          return {
+            chartTimeBounds: null,
+            chartTimeError: 'La cantidad de horas debe ser un entero entre 1 y 72.',
+          };
+        }
+        return {
+          chartTimeBounds: { startMs: effectiveNowMs - parsedHours * hourMs, endMs: effectiveNowMs },
+          chartTimeError: null as string | null,
+        };
+      }
       if (chartCustomMode === 'days') {
         const parsedDays = Number(chartCustomDays);
         if (!Number.isInteger(parsedDays) || parsedDays < 1 || parsedDays > 90) {
@@ -670,6 +704,20 @@ export default function DashboardMonitor({
       }
     }
 
+    const hoursMap: Record<'1h' | '3h' | '6h' | '12h', number> = {
+      '1h': 1,
+      '3h': 3,
+      '6h': 6,
+      '12h': 12,
+    };
+    if (chartTimePreset in hoursMap) {
+      const hours = hoursMap[chartTimePreset as keyof typeof hoursMap];
+      return {
+        chartTimeBounds: { startMs: effectiveNowMs - hours * hourMs, endMs: effectiveNowMs },
+        chartTimeError: null as string | null,
+      };
+    }
+
     const daysMap: Record<'1d' | '3d' | '7d' | '14d' | '30d', number> = {
       '1d': 1,
       '3d': 3,
@@ -677,7 +725,7 @@ export default function DashboardMonitor({
       '14d': 14,
       '30d': 30,
     };
-    const days = daysMap[chartTimePreset];
+    const days = daysMap[chartTimePreset as keyof typeof daysMap];
     return {
       chartTimeBounds: { startMs: effectiveNowMs - days * dayMs, endMs: effectiveNowMs },
       chartTimeError: null as string | null,
@@ -685,6 +733,7 @@ export default function DashboardMonitor({
   }, [
     chartTimePreset,
     chartCustomMode,
+    chartCustomHours,
     chartCustomDays,
     chartCustomStart,
     chartCustomEnd,
@@ -704,15 +753,27 @@ export default function DashboardMonitor({
     );
   }, [sensores, effectiveChartVariable, filterSistema]);
 
-  // Evita mezclar múltiples sensores en una misma línea continua
+  // Evita mezclar múltiples sensores en una misma línea continua sin tocar el filtro global
   const activeChartSensorId = useMemo(() => {
     if (effectiveSensorFilter !== 'Todos') return effectiveSensorFilter;
+    if (
+      chartSensorId &&
+      chartSensorsForVariable.some((s) => s.id_sensor === chartSensorId)
+    ) {
+      return chartSensorId;
+    }
     if (chartSensorsForVariable.length > 0) return chartSensorsForVariable[0].id_sensor;
     const firstReading = filteredMediciones.find(
       (m) => m.tipo_variable === effectiveChartVariable,
     );
     return firstReading?.id_sensor ?? null;
-  }, [effectiveSensorFilter, chartSensorsForVariable, filteredMediciones, effectiveChartVariable]);
+  }, [
+    effectiveSensorFilter,
+    chartSensorId,
+    chartSensorsForVariable,
+    filteredMediciones,
+    effectiveChartVariable,
+  ]);
 
   const chartMediciones = useMemo(() => {
     if (!chartTimeBounds) return [] as Medicion[];
@@ -753,7 +814,7 @@ export default function DashboardMonitor({
   }, [activeChartSensorId, effectiveChartVariable, sensores, chartSensorsForVariable]);
 
   // Serie temporal ordenada con cortes por inactividad (> 5 min), severidad y detección de puntos aislados
-  const { chartData, chartStats, realChartPointsCount, isSubDayChartSpan } = useMemo(() => {
+  const { chartData, chartStats, realChartPointsCount, chartSpanMs } = useMemo(() => {
     const instNameMap = new Map(instalaciones.map((i) => [i.id_sistema, i.nombre]));
     const sorted = [...chartMediciones]
       .map((m) => ({ m, tsMs: Date.parse(m.timestamp) }))
@@ -765,12 +826,11 @@ export default function DashboardMonitor({
         chartData: [] as ChartPoint[],
         chartStats: null,
         realChartPointsCount: 0,
-        isSubDayChartSpan: true,
+        chartSpanMs: 0,
       };
     }
 
     const spanMs = sorted[sorted.length - 1].tsMs - sorted[0].tsMs;
-    const subDay = spanMs <= 86_400_000;
     const points: ChartPoint[] = [];
 
     let sum = 0;
@@ -909,7 +969,7 @@ export default function DashboardMonitor({
         totalReal,
       },
       realChartPointsCount: totalReal,
-      isSubDayChartSpan: subDay,
+      chartSpanMs: spanMs,
     };
   }, [chartMediciones, instalaciones, referenceThresholds]);
 
@@ -917,7 +977,17 @@ export default function DashboardMonitor({
     if (!Number.isFinite(tsMs)) return '';
     const d = new Date(tsMs);
     if (Number.isNaN(d.getTime())) return '';
-    if (isSubDayChartSpan) {
+    const effectiveSpanMs =
+      chartTimeBounds ? Math.min(chartSpanMs || chartTimeBounds.endMs - chartTimeBounds.startMs, chartTimeBounds.endMs - chartTimeBounds.startMs) : chartSpanMs;
+    if (effectiveSpanMs <= 3_600_000) {
+      return d.toLocaleTimeString('es-CL', {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hour12: false,
+      });
+    }
+    if (effectiveSpanMs <= 86_400_000) {
       return d.toLocaleTimeString('es-CL', {
         hour: '2-digit',
         minute: '2-digit',
@@ -1447,15 +1517,12 @@ export default function DashboardMonitor({
               })}
             </div>
 
-            {chartSensorsForVariable.length > 1 && (
+            {chartSensorsForVariable.length > 1 && effectiveSensorFilter === 'Todos' && (
               <div className="w-52">
                 <CustomSelect
                   aria-label="Sensor del gráfico"
                   value={activeChartSensorId ?? ''}
-                  onChange={(val) => {
-                    setFilterSensor(val);
-                    setCurrentPage(1);
-                  }}
+                  onChange={setChartSensorId}
                   options={chartSensorsForVariable.map((sen) => ({
                     value: sen.id_sensor,
                     code: sen.id_sensor,
@@ -1474,6 +1541,10 @@ export default function DashboardMonitor({
                 onChange={(val) => setChartTimePreset(val as ChartTimePreset)}
                 options={[
                   { value: 'global', label: 'Filtro global' },
+                  { value: '1h', label: 'Última 1 hora' },
+                  { value: '3h', label: 'Últimas 3 horas' },
+                  { value: '6h', label: 'Últimas 6 horas' },
+                  { value: '12h', label: 'Últimas 12 horas' },
                   { value: '1d', label: '1 día (24h)' },
                   { value: '3d', label: '3 días' },
                   { value: '7d', label: '7 días' },
@@ -1486,10 +1557,21 @@ export default function DashboardMonitor({
           </div>
         </div>
 
-        {/* Controles personalizados de días / rango de fechas del gráfico */}
+        {/* Controles personalizados de horas / días / rango de fechas del gráfico */}
         {chartTimePreset === 'custom' && (
           <div className="mb-4 flex flex-wrap items-center gap-3 rounded-2xl bg-[#F4F6F5] px-4 py-3">
             <div className="inline-flex rounded-xl bg-white p-1 text-xs">
+              <button
+                type="button"
+                onClick={() => setChartCustomMode('hours')}
+                className={`rounded-lg px-3 py-1 font-medium transition-colors ${
+                  chartCustomMode === 'hours'
+                    ? 'bg-[#E2EFE6] font-semibold text-[#1B432C]'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Horas
+              </button>
               <button
                 type="button"
                 onClick={() => setChartCustomMode('days')}
@@ -1499,7 +1581,7 @@ export default function DashboardMonitor({
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                Cantidad de días
+                Días
               </button>
               <button
                 type="button"
@@ -1514,7 +1596,23 @@ export default function DashboardMonitor({
               </button>
             </div>
 
-            {chartCustomMode === 'days' ? (
+            {chartCustomMode === 'hours' ? (
+              <div className="flex items-center gap-2">
+                <label htmlFor="chart-custom-hours" className="text-xs font-semibold text-slate-700">
+                  Últimas horas (1–72):
+                </label>
+                <input
+                  id="chart-custom-hours"
+                  type="number"
+                  min={1}
+                  max={72}
+                  step={1}
+                  value={chartCustomHours}
+                  onChange={(e) => setChartCustomHours(e.target.value)}
+                  className="w-24 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-900 tabular-nums focus:border-[#00753A] focus:outline-none"
+                />
+              </div>
+            ) : chartCustomMode === 'days' ? (
               <div className="flex items-center gap-2">
                 <label htmlFor="chart-custom-days" className="text-xs font-semibold text-slate-700">
                   Últimos días (1–90):
@@ -1782,7 +1880,7 @@ export default function DashboardMonitor({
           <div className="flex items-center gap-2">
             <AlertTriangle className="h-4 w-4 text-[#B9382C]" strokeWidth={1.75} />
             <h3 className="text-base font-semibold text-slate-900">
-              Alertas Activas ({resumen.alertasActivas.length})
+              Alertas Activas ({filteredActiveAlerts.length})
             </h3>
           </div>
 
@@ -1860,7 +1958,7 @@ export default function DashboardMonitor({
               </tr>
             </thead>
             <tbody className="divide-y divide-[#F5E2E2]">
-              {resumen.alertasActivas.length === 0 ? (
+              {filteredActiveAlerts.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="px-3 py-8 text-center text-sm text-slate-600">
                     <span className="inline-flex items-center gap-1.5 font-medium text-[#00753A]">
@@ -1870,7 +1968,7 @@ export default function DashboardMonitor({
                   </td>
                 </tr>
               ) : (
-                resumen.alertasActivas.map((alerta) => {
+                filteredActiveAlerts.map((alerta) => {
                   const ts = formatAlertTimestamp(alerta.timestamp);
                   const diag = parseAlertDiagnosis(alerta, sensores);
 
