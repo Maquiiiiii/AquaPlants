@@ -13,7 +13,6 @@ import {
   Cpu,
   Droplets,
   Edit3,
-  FilterX,
   Sprout,
   X,
 } from 'lucide-react';
@@ -326,10 +325,8 @@ export default function DashboardMonitor({
     text: string;
   } | null>(null);
 
-  // Filtros interactivos de histórico y gráfico
+  // Contexto macro en header + estado local de vistas
   const [filterSistema, setFilterSistema] = useState<string>('Todas');
-  const [filterVariable, setFilterVariable] = useState<string>('Todas');
-  const [filterSensor, setFilterSensor] = useState<string>('Todos');
   const [chartVariableTab, setChartVariableTab] = useState<TipoVariable>('caudal');
   const [measurementsScope, setMeasurementsScope] = useState<'all' | 'out_of_range'>('all');
   const [currentPage, setCurrentPage] = useState<number>(1);
@@ -463,28 +460,70 @@ export default function DashboardMonitor({
     };
   }, [confirmResolveAll]);
 
+  const filteredInstalaciones = useMemo(
+    () =>
+      filterSistema === 'Todas'
+        ? instalaciones
+        : instalaciones.filter((i) => i.id_sistema === filterSistema),
+    [instalaciones, filterSistema],
+  );
+
+  const filteredCultivos = useMemo(
+    () =>
+      filterSistema === 'Todas'
+        ? cultivos
+        : cultivos.filter((c) => c.id_sistema === filterSistema),
+    [cultivos, filterSistema],
+  );
+
+  const filteredSensores = useMemo(
+    () =>
+      filterSistema === 'Todas'
+        ? sensores
+        : sensores.filter((s) => s.id_sistema === filterSistema),
+    [sensores, filterSistema],
+  );
+
   const resumen = useMemo(() => {
-    const enLinea = instalaciones.filter(
+    const enLinea = filteredInstalaciones.filter(
       (i) =>
         inferConnectionStatus(i.ultima_comunicacion, {
           nowMs: clockTickMs,
           serverOffsetMs,
         }) === 'En línea',
     ).length;
-    const cultivosActivos = cultivos.filter((c) => c.estado === 'Activo').length;
-    const sensoresActivos = sensores.filter((s) => s.estado === 'Activo').length;
-    const alertasActivas = alertas.filter((a) => a.estado === 'Activa');
-    const alertasResueltas = alertas.filter((a) => a.estado === 'Resuelta').slice(0, 6);
+    const cultivosActivos = filteredCultivos.filter((c) => c.estado === 'Activo').length;
+    const sensoresActivos = filteredSensores.filter((s) => s.estado === 'Activo').length;
+    const alertasActivas = alertas.filter(
+      (a) =>
+        a.estado === 'Activa' &&
+        (filterSistema === 'Todas' || a.id_sistema === filterSistema),
+    );
+    const alertasResueltas = alertas
+      .filter(
+        (a) =>
+          a.estado === 'Resuelta' &&
+          (filterSistema === 'Todas' || a.id_sistema === filterSistema),
+      )
+      .slice(0, 6);
 
     return {
-      totalInstalaciones: instalaciones.length,
+      totalInstalaciones: filteredInstalaciones.length,
       enLinea,
       cultivosActivos,
       sensoresActivos,
       alertasActivas,
       alertasResueltas,
     };
-  }, [instalaciones, cultivos, sensores, alertas, clockTickMs, serverOffsetMs]);
+  }, [
+    filteredInstalaciones,
+    filteredCultivos,
+    filteredSensores,
+    alertas,
+    filterSistema,
+    clockTickMs,
+    serverOffsetMs,
+  ]);
 
   const currentVpd = useMemo<{
     vpd: VpdResult;
@@ -527,10 +566,7 @@ export default function DashboardMonitor({
     return null;
   }, [mediciones, filterSistema]);
 
-  const { periodMediciones, periodError } = useMemo(() => {
-    if (!isManagementAnalytics) {
-      return { periodMediciones: mediciones, periodError: null as string | null };
-    }
+  const { globalPeriodBounds, periodMediciones, periodError } = useMemo(() => {
     try {
       const bounds = getPeriodBounds(
         analyticsPeriod,
@@ -538,105 +574,61 @@ export default function DashboardMonitor({
         customEndDate,
         clockTickMs + serverOffsetMs,
       );
-      const filtered = mediciones
-        .filter((m) => {
-          const ts = Date.parse(m.timestamp);
-          return !Number.isNaN(ts) && ts >= bounds.startMs && ts <= bounds.endMs;
-        })
-        .slice(0, 500);
-      return { periodMediciones: filtered, periodError: null as string | null };
+      const filtered = mediciones.filter((m) => {
+        if (filterSistema !== 'Todas' && m.id_sistema !== filterSistema) return false;
+        const ts = Date.parse(m.timestamp);
+        return !Number.isNaN(ts) && ts >= bounds.startMs && ts <= bounds.endMs;
+      });
+      return {
+        globalPeriodBounds: bounds,
+        periodMediciones: filtered,
+        periodError: null as string | null,
+      };
     } catch (err) {
       return {
+        globalPeriodBounds: null,
         periodMediciones: [] as Medicion[],
         periodError: err instanceof Error ? err.message : 'Rango de fechas inválido.',
       };
     }
-  }, [
-    isManagementAnalytics,
-    analyticsPeriod,
-    customStartDate,
-    customEndDate,
-    mediciones,
-    clockTickMs,
-    serverOffsetMs,
-  ]);
+  }, [analyticsPeriod, customStartDate, customEndDate, mediciones, filterSistema, clockTickMs, serverOffsetMs]);
+
+  const analyticsMediciones = useMemo(
+    () => (isManagementAnalytics ? periodMediciones.slice(0, 500) : []),
+    [isManagementAnalytics, periodMediciones],
+  );
 
   const complianceRows = useMemo(
     () =>
       isManagementAnalytics
-        ? computeSystemComplianceRows(instalaciones, sensores, periodMediciones)
+        ? computeSystemComplianceRows(filteredInstalaciones, filteredSensores, analyticsMediciones)
         : [],
-    [isManagementAnalytics, instalaciones, sensores, periodMediciones],
+    [isManagementAnalytics, filteredInstalaciones, filteredSensores, analyticsMediciones],
   );
 
   const correlationSeries = useMemo(
-    () => (isManagementAnalytics ? computeWaterFlowCorrelation(periodMediciones) : []),
-    [isManagementAnalytics, periodMediciones],
+    () => (isManagementAnalytics ? computeWaterFlowCorrelation(analyticsMediciones) : []),
+    [isManagementAnalytics, analyticsMediciones],
   );
 
-  const availableSensorsForFilter = useMemo(() => {
-    return sensores.filter((s) => {
-      const matchSys = filterSistema === 'Todas' || s.id_sistema === filterSistema;
-      const matchVar =
-        filterVariable === 'Todas' || s.tipo_variable === (filterVariable as TipoVariable);
-      return matchSys && matchVar;
-    });
-  }, [sensores, filterSistema, filterVariable]);
+  // Alertas activas visibles según la Instalación seleccionada en el header (desacoplado del gráfico)
+  const filteredActiveAlerts = resumen.alertasActivas;
 
-  const effectiveSensorFilter = availableSensorsForFilter.some(
-    (s) => s.id_sensor === filterSensor,
-  )
-    ? filterSensor
-    : 'Todos';
-
-  // Alertas activas visibles según los filtros globales del Dashboard
-  const filteredActiveAlerts = useMemo(() => {
-    return resumen.alertasActivas.filter((a) => {
-      const matchSys = filterSistema === 'Todas' || a.id_sistema === filterSistema;
-      const matchSen =
-        effectiveSensorFilter === 'Todos' || a.id_sensor === effectiveSensorFilter;
-      return matchSys && matchSen;
-    });
-  }, [resumen.alertasActivas, filterSistema, effectiveSensorFilter]);
-
-  // Lote seguro para "Resolver lote": coincide exactamente con las alertas visibles del alcance filtrado
+  // Lote seguro para "Resolver lote": coincide exactamente con Alertas Activas visibles
   const batchResolvableAlerts = useMemo(() => {
     if (filteredActiveAlerts.length <= 1) return [] as Alerta[];
-    if (effectiveSensorFilter !== 'Todos' || filterSistema !== 'Todas') {
+    if (filterSistema !== 'Todas') {
       return filteredActiveAlerts;
     }
     const uniqueSensors = new Set(filteredActiveAlerts.map((a) => a.id_sensor));
     return uniqueSensors.size === 1 ? filteredActiveAlerts : [];
-  }, [filteredActiveAlerts, effectiveSensorFilter, filterSistema]);
-
-  const hasActiveFilters =
-    filterSistema !== 'Todas' ||
-    filterVariable !== 'Todas' ||
-    effectiveSensorFilter !== 'Todos';
+  }, [filteredActiveAlerts, filterSistema]);
 
   const filteredMediciones = useMemo(() => {
-    return mediciones.filter((m) => {
-      const matchesSistema = filterSistema === 'Todas' || m.id_sistema === filterSistema;
-      const matchesVariable =
-        filterVariable === 'Todas' || m.tipo_variable === (filterVariable as TipoVariable);
-      const matchesSensor =
-        effectiveSensorFilter === 'Todos' || m.id_sensor === effectiveSensorFilter;
-      return matchesSistema && matchesVariable && matchesSensor;
-    });
-  }, [mediciones, filterSistema, filterVariable, effectiveSensorFilter]);
+    return mediciones.filter((m) => filterSistema === 'Todas' || m.id_sistema === filterSistema);
+  }, [mediciones, filterSistema]);
 
-  // Variable activa para el gráfico (garantiza una sola unidad en el eje Y y preselecciona la primera disponible)
-  const availableChartVariables = useMemo(() => {
-    const present = new Set(filteredMediciones.map((m) => m.tipo_variable));
-    return TIPOS_VARIABLE.filter((v) => present.has(v));
-  }, [filteredMediciones]);
-
-  const effectiveChartVariable: TipoVariable =
-    filterVariable !== 'Todas'
-      ? (filterVariable as TipoVariable)
-      : availableChartVariables.includes(chartVariableTab)
-        ? chartVariableTab
-        : (availableChartVariables[0] ?? chartVariableTab);
+  const effectiveChartVariable: TipoVariable = chartVariableTab;
 
   const { chartTimeBounds, chartTimeError } = useMemo(() => {
     const effectiveNowMs = clockTickMs + serverOffsetMs;
@@ -644,26 +636,13 @@ export default function DashboardMonitor({
     const dayMs = 86_400_000;
 
     if (chartTimePreset === 'global') {
-      if (!isManagementAnalytics) {
-        return {
-          chartTimeBounds: { startMs: effectiveNowMs - 7 * dayMs, endMs: effectiveNowMs },
-          chartTimeError: null as string | null,
-        };
-      }
-      try {
-        const bounds = getPeriodBounds(
-          analyticsPeriod,
-          customStartDate,
-          customEndDate,
-          effectiveNowMs,
-        );
-        return { chartTimeBounds: bounds, chartTimeError: null as string | null };
-      } catch (err) {
+      if (periodError || !globalPeriodBounds) {
         return {
           chartTimeBounds: null,
-          chartTimeError: err instanceof Error ? err.message : 'Rango global inválido.',
+          chartTimeError: periodError ?? 'Rango global inválido.',
         };
       }
+      return { chartTimeBounds: globalPeriodBounds, chartTimeError: null as string | null };
     }
 
     if (chartTimePreset === 'custom') {
@@ -737,25 +716,18 @@ export default function DashboardMonitor({
     chartCustomDays,
     chartCustomStart,
     chartCustomEnd,
-    isManagementAnalytics,
-    analyticsPeriod,
-    customStartDate,
-    customEndDate,
+    globalPeriodBounds,
+    periodError,
     clockTickMs,
     serverOffsetMs,
   ]);
 
   const chartSensorsForVariable = useMemo(() => {
-    return sensores.filter(
-      (s) =>
-        s.tipo_variable === effectiveChartVariable &&
-        (filterSistema === 'Todas' || s.id_sistema === filterSistema),
-    );
-  }, [sensores, effectiveChartVariable, filterSistema]);
+    return filteredSensores.filter((s) => s.tipo_variable === effectiveChartVariable);
+  }, [filteredSensores, effectiveChartVariable]);
 
-  // Evita mezclar múltiples sensores en una misma línea continua sin tocar el filtro global
+  // Sensor 100% local al gráfico para evitar mezclar múltiples series en una misma línea continua
   const activeChartSensorId = useMemo(() => {
-    if (effectiveSensorFilter !== 'Todos') return effectiveSensorFilter;
     if (
       chartSensorId &&
       chartSensorsForVariable.some((s) => s.id_sensor === chartSensorId)
@@ -767,13 +739,7 @@ export default function DashboardMonitor({
       (m) => m.tipo_variable === effectiveChartVariable,
     );
     return firstReading?.id_sensor ?? null;
-  }, [
-    effectiveSensorFilter,
-    chartSensorId,
-    chartSensorsForVariable,
-    filteredMediciones,
-    effectiveChartVariable,
-  ]);
+  }, [chartSensorId, chartSensorsForVariable, filteredMediciones, effectiveChartVariable]);
 
   const chartMediciones = useMemo(() => {
     if (!chartTimeBounds) return [] as Medicion[];
@@ -1005,15 +971,15 @@ export default function DashboardMonitor({
   }
 
   const scopedMediciones = useMemo(() => {
-    if (measurementsScope === 'all') return filteredMediciones;
-    return filteredMediciones.filter((m) => {
+    if (measurementsScope === 'all') return periodMediciones;
+    return periodMediciones.filter((m) => {
       const sensor = sensores.find((s) => s.id_sensor === m.id_sensor);
       if (sensor) {
         return m.valor < sensor.umbral_min || m.valor > sensor.umbral_max;
       }
       return m.alerta;
     });
-  }, [filteredMediciones, measurementsScope, sensores]);
+  }, [periodMediciones, measurementsScope, sensores]);
 
   const totalPages = Math.max(1, Math.ceil(scopedMediciones.length / PAGE_SIZE));
   const safePage = Math.min(currentPage, totalPages);
@@ -1141,24 +1107,104 @@ export default function DashboardMonitor({
     }
   }
 
-  function handleClearFilters() {
-    setFilterSistema('Todas');
-    setFilterVariable('Todas');
-    setFilterSensor('Todos');
-    setCurrentPage(1);
-  }
-
   return (
     <section className="space-y-6">
-      {/* Encabezado de vista */}
-      <div>
-        <h2 className="text-xl font-bold tracking-tight text-slate-900">
-          Dashboard Operativo en Tiempo Real
-        </h2>
-        <p className="mt-1 text-sm text-slate-600">
-          Supervisión en tiempo real del estado hídrico, nutrientes y alertas de tus cultivos
-        </p>
+      {/* Encabezado de vista + Contexto Macro (Instalación y Período global) */}
+      <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-end">
+        <div>
+          <h2 className="text-xl font-bold tracking-tight text-slate-900">
+            Dashboard Operativo en Tiempo Real
+          </h2>
+          <p className="mt-1 text-sm text-slate-600">
+            Supervisión en tiempo real del estado hídrico, nutrientes y alertas de tus cultivos
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-end gap-3">
+          <div className="w-full sm:w-60">
+            <label
+              htmlFor="dash-header-sistema"
+              className="mb-1.5 block text-[11px] font-semibold tracking-wider text-slate-500 uppercase"
+            >
+              Instalación
+            </label>
+            <CustomSelect
+              id="dash-header-sistema"
+              value={filterSistema}
+              onChange={(val) => {
+                setFilterSistema(val);
+                setCurrentPage(1);
+              }}
+              options={[
+                { value: 'Todas', label: 'Todas las instalaciones' },
+                ...instalaciones.map((inst) => ({
+                  value: inst.id_sistema,
+                  code: inst.id_sistema,
+                  label: inst.nombre,
+                })),
+              ]}
+            />
+          </div>
+
+          <div className="w-full sm:w-52">
+            <label
+              htmlFor="dash-header-periodo"
+              className="mb-1.5 block text-[11px] font-semibold tracking-wider text-slate-500 uppercase"
+            >
+              Período global
+            </label>
+            <CustomSelect
+              id="dash-header-periodo"
+              value={analyticsPeriod}
+              onChange={(val) => {
+                setAnalyticsPeriod(val as AnalyticsPeriod);
+                setCurrentPage(1);
+              }}
+              options={[
+                { value: '24h', label: 'Últimas 24 horas' },
+                { value: '7d', label: 'Últimos 7 días' },
+                { value: '30d', label: 'Últimos 30 días' },
+                { value: 'custom', label: 'Personalizado (máx. 90d)' },
+              ]}
+            />
+          </div>
+
+          {analyticsPeriod === 'custom' && (
+            <div className="flex flex-wrap items-center gap-2 rounded-2xl bg-white px-3 py-2 shadow-[0_2px_12px_rgba(15,23,42,0.03)]">
+              <input
+                type="date"
+                aria-label="Fecha inicio global"
+                value={customStartDate}
+                onChange={(e) => {
+                  setCustomStartDate(e.target.value);
+                  setCurrentPage(1);
+                }}
+                className="rounded-xl border border-slate-200 bg-[#F4F6F5] px-2.5 py-1.5 text-xs text-slate-800 focus:border-[#00753A] focus:bg-white focus:outline-none"
+              />
+              <span className="text-xs text-slate-400">–</span>
+              <input
+                type="date"
+                aria-label="Fecha término global"
+                value={customEndDate}
+                onChange={(e) => {
+                  setCustomEndDate(e.target.value);
+                  setCurrentPage(1);
+                }}
+                className="rounded-xl border border-slate-200 bg-[#F4F6F5] px-2.5 py-1.5 text-xs text-slate-800 focus:border-[#00753A] focus:bg-white focus:outline-none"
+              />
+            </div>
+          )}
+        </div>
       </div>
+
+      {periodError && (
+        <p
+          role="alert"
+          className="rounded-2xl bg-[#FDF7F7] px-4 py-3 text-xs font-medium text-[#9E2A2B]"
+        >
+          {periodError}
+        </p>
+      )}
 
       {streamError && (
         <p
@@ -1371,103 +1417,11 @@ export default function DashboardMonitor({
         </div>
       )}
 
-      {/* 2. BARRA DE FILTROS RÁPIDOS PERSISTENTE (STICKY FILTER BAR) */}
-      <div
+      {/* 2. GRÁFICO DE LÍNEAS EN RECHARTS CON IDENTIDAD AQUAPLANTS (CONTROLES 100% LOCALES) */}
+      <section
         ref={telemetryRef}
-        className="sticky top-3 z-20 rounded-3xl bg-white/95 p-4 shadow-[0_2px_12px_rgba(15,23,42,0.03)] backdrop-blur-md"
+        className="rounded-3xl bg-white p-5 shadow-[0_2px_12px_rgba(15,23,42,0.03)]"
       >
-        <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-          <div className="grid flex-1 grid-cols-1 gap-3 sm:grid-cols-3">
-            <div>
-              <label
-                htmlFor="dash-filter-sistema"
-                className="mb-1.5 block text-[11px] font-semibold tracking-wider text-slate-500 uppercase"
-              >
-                Instalación
-              </label>
-              <CustomSelect
-                id="dash-filter-sistema"
-                value={filterSistema}
-                onChange={(val) => {
-                  setFilterSistema(val);
-                  setCurrentPage(1);
-                }}
-                options={[
-                  { value: 'Todas', label: 'Todas las instalaciones' },
-                  ...instalaciones.map((inst) => ({
-                    value: inst.id_sistema,
-                    code: inst.id_sistema,
-                    label: inst.nombre,
-                  })),
-                ]}
-              />
-            </div>
-
-            <div>
-              <label
-                htmlFor="dash-filter-variable"
-                className="mb-1.5 block text-[11px] font-semibold tracking-wider text-slate-500 uppercase"
-              >
-                Variable monitoreada
-              </label>
-              <CustomSelect
-                id="dash-filter-variable"
-                value={filterVariable}
-                onChange={(val) => {
-                  setFilterVariable(val);
-                  setCurrentPage(1);
-                }}
-                options={[
-                  { value: 'Todas', label: 'Todas las variables' },
-                  ...TIPOS_VARIABLE.map((v) => ({
-                    value: v,
-                    label: formatVariableLabel(v),
-                  })),
-                ]}
-              />
-            </div>
-
-            <div>
-              <label
-                htmlFor="dash-filter-sensor"
-                className="mb-1.5 block text-[11px] font-semibold tracking-wider text-slate-500 uppercase"
-              >
-                Sensor
-              </label>
-              <CustomSelect
-                id="dash-filter-sensor"
-                value={effectiveSensorFilter}
-                onChange={(val) => {
-                  setFilterSensor(val);
-                  setCurrentPage(1);
-                }}
-                options={[
-                  { value: 'Todos', label: 'Todos los sensores' },
-                  ...availableSensorsForFilter.map((sen) => ({
-                    value: sen.id_sensor,
-                    code: sen.id_sensor,
-                    label: formatVariableLabel(sen.tipo_variable),
-                  })),
-                ]}
-              />
-            </div>
-          </div>
-
-          {hasActiveFilters && (
-            <button
-              type="button"
-              onClick={handleClearFilters}
-              className="inline-flex items-center gap-1.5 self-end rounded-xl bg-[#F4F6F5] px-3.5 py-2.5 text-xs font-medium text-slate-700 transition-colors hover:bg-[#ECF0EE] lg:self-end"
-            >
-              <FilterX className="h-3.5 w-3.5" strokeWidth={1.75} />
-              Limpiar
-            </button>
-          )}
-        </div>
-      </div>
-
-      {/* 3. GRÁFICO DE LÍNEAS EN RECHARTS CON IDENTIDAD AQUAPLANTS (UNA SOLA UNIDAD POR EJE Y) */}
-      <section className="rounded-3xl bg-white p-5 shadow-[0_2px_12px_rgba(15,23,42,0.03)]">
         <div className="mb-4 flex flex-col justify-between gap-3 xl:flex-row xl:items-center">
           <div className="flex flex-wrap items-center gap-2">
             <Activity className="h-4 w-4 text-[#00753A]" strokeWidth={1.75} />
@@ -1479,7 +1433,7 @@ export default function DashboardMonitor({
                 {formatUnit(referenceThresholds.unidad)}
               </span>
             )}
-            {activeChartSensorId && (
+            {activeChartSensorId && chartSensorsForVariable.length <= 1 && (
               <span className="rounded-full bg-[#F4F6F5] px-2.5 py-0.5 text-xs font-medium text-slate-700 tabular-nums">
                 {activeChartSensorId}
               </span>
@@ -1500,11 +1454,7 @@ export default function DashboardMonitor({
                     type="button"
                     role="tab"
                     aria-selected={active}
-                    onClick={() => {
-                      setChartVariableTab(v);
-                      setFilterVariable(v);
-                      setCurrentPage(1);
-                    }}
+                    onClick={() => setChartVariableTab(v)}
                     className={`rounded-lg px-2.5 py-1 text-xs transition-colors ${
                       active
                         ? 'bg-[#00753A] font-semibold text-white shadow-xs'
@@ -1517,7 +1467,7 @@ export default function DashboardMonitor({
               })}
             </div>
 
-            {chartSensorsForVariable.length > 1 && effectiveSensorFilter === 'Todos' && (
+            {chartSensorsForVariable.length > 1 && (
               <div className="w-52">
                 <CustomSelect
                   aria-label="Sensor del gráfico"
@@ -2278,54 +2228,16 @@ export default function DashboardMonitor({
       {/* ANALÍTICA AGRONÓMICA AVANZADA (EXCLUSIVO SUPERVISOR / ADMINISTRADOR) */}
       {isManagementAnalytics && (
         <section className="space-y-5 rounded-3xl bg-white p-6 shadow-[0_2px_12px_rgba(15,23,42,0.03)]">
-          <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-end">
-            <div>
-              <div className="flex items-center gap-2">
-                <BarChart3 className="h-4 w-4 text-[#00753A]" />
-                <h3 className="text-base font-semibold text-slate-900">
-                  Analítica Agronómica Comparativa
-                </h3>
-              </div>
-              <p className="mt-1 text-xs text-slate-500">
-                Vista gerencial para {profile?.rol} · Límite máximo de consulta: 90 días
-              </p>
+          <div>
+            <div className="flex items-center gap-2">
+              <BarChart3 className="h-4 w-4 text-[#00753A]" />
+              <h3 className="text-base font-semibold text-slate-900">
+                Analítica Agronómica Comparativa
+              </h3>
             </div>
-
-            <div className="flex flex-wrap items-end gap-2">
-              {(['24h', '7d', '30d', 'custom'] as const).map((p) => (
-                <button
-                  key={p}
-                  type="button"
-                  onClick={() => setAnalyticsPeriod(p)}
-                  className={`rounded-full px-3.5 py-1.5 text-xs font-semibold transition-colors ${
-                    analyticsPeriod === p
-                      ? 'bg-[#00753A] text-white'
-                      : 'bg-[#F4F6F5] text-slate-700 hover:bg-[#E2EFE6]'
-                  }`}
-                >
-                  {p === 'custom' ? 'Personalizado' : p}
-                </button>
-              ))}
-              {analyticsPeriod === 'custom' && (
-                <div className="flex items-center gap-2">
-                  <input
-                    type="date"
-                    aria-label="Fecha inicio"
-                    value={customStartDate}
-                    onChange={(e) => setCustomStartDate(e.target.value)}
-                    className="rounded-xl border border-slate-200 bg-[#F4F6F5] px-2.5 py-1.5 text-xs text-slate-800"
-                  />
-                  <span className="text-xs text-slate-400">–</span>
-                  <input
-                    type="date"
-                    aria-label="Fecha término"
-                    value={customEndDate}
-                    onChange={(e) => setCustomEndDate(e.target.value)}
-                    className="rounded-xl border border-slate-200 bg-[#F4F6F5] px-2.5 py-1.5 text-xs text-slate-800"
-                  />
-                </div>
-              )}
-            </div>
+            <p className="mt-1 text-xs text-slate-500">
+              Vista gerencial para {profile?.rol} · Sincronizada con el contexto global del encabezado
+            </p>
           </div>
 
           {periodError && (
