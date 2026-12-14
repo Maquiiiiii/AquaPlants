@@ -154,6 +154,7 @@ export default function AuthScreen() {
   const [regEmail, setRegEmail] = useState('');
   const [regPassword, setRegPassword] = useState('');
   const [regConfirmPassword, setRegConfirmPassword] = useState('');
+  const [confirmPasswordTouched, setConfirmPasswordTouched] = useState(false);
   const [showRegPassword, setShowRegPassword] = useState(false);
   const [showRegConfirmPassword, setShowRegConfirmPassword] = useState(false);
   const [regSubmitting, setRegSubmitting] = useState(false);
@@ -163,9 +164,8 @@ export default function AuthScreen() {
   const [resetSubmitting, setResetSubmitting] = useState(false);
   const [resetCooldown, setResetCooldown] = useState(0);
 
-  // Errores por campo y disparo de animación shake
+  // Errores por campo
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
-  const [shakeTrigger, setShakeTrigger] = useState(0);
 
   const [uiMessage, setUiMessage] = useState<string | null>(null);
 
@@ -203,13 +203,11 @@ export default function AuthScreen() {
         loginEmail: prev.loginEmail ?? 'Verifica tus credenciales',
         loginPassword: prev.loginPassword ?? 'Verifica tus credenciales',
       }));
-      setShakeTrigger((c) => c + 1);
     } else {
       setFieldErrors((prev) => ({
         ...prev,
         regEmail: prev.regEmail ?? 'Revisa el correo ingresado',
       }));
-      setShakeTrigger((c) => c + 1);
     }
   }, [authError, view]);
 
@@ -330,7 +328,6 @@ export default function AuthScreen() {
     const emailErr = validateEmail(resetEmail);
     if (emailErr) {
       setFieldErrors({ resetEmail: emailErr });
-      setShakeTrigger((c) => c + 1);
       return;
     }
 
@@ -360,7 +357,6 @@ export default function AuthScreen() {
         ...(emailErr ? { loginEmail: emailErr } : {}),
         ...(passwordErr ? { loginPassword: passwordErr } : {}),
       });
-      setShakeTrigger((c) => c + 1);
       return;
     }
 
@@ -383,6 +379,8 @@ export default function AuthScreen() {
     const passwordErr = validatePassword(regPassword);
     const confirmErr = validateConfirmPassword(regPassword, regConfirmPassword);
 
+    setConfirmPasswordTouched(true);
+
     if (nombreErr || emailErr || passwordErr || confirmErr) {
       setFieldErrors({
         ...(nombreErr ? { regNombre: nombreErr } : {}),
@@ -390,7 +388,6 @@ export default function AuthScreen() {
         ...(passwordErr ? { regPassword: passwordErr } : {}),
         ...(confirmErr ? { regConfirmPassword: confirmErr } : {}),
       });
-      setShakeTrigger((c) => c + 1);
       return;
     }
 
@@ -403,6 +400,7 @@ export default function AuthScreen() {
       setRegEmail('');
       setRegPassword('');
       setRegConfirmPassword('');
+      setConfirmPasswordTouched(false);
     } finally {
       setRegSubmitting(false);
     }
@@ -545,7 +543,6 @@ export default function AuthScreen() {
                     Correo electrónico
                   </label>
                   <div
-                    key={`login-email-${fieldErrors.loginEmail ? shakeTrigger : 0}`}
                     className={fieldErrors.loginEmail ? 'animate-input-shake' : ''}
                   >
                     <input
@@ -600,7 +597,6 @@ export default function AuthScreen() {
                     </button>
                   </div>
                   <div
-                    key={`login-pass-${fieldErrors.loginPassword ? shakeTrigger : 0}`}
                     className={`relative ${
                       fieldErrors.loginPassword ? 'animate-input-shake' : ''
                     }`}
@@ -722,7 +718,6 @@ export default function AuthScreen() {
                     Correo electrónico
                   </label>
                   <div
-                    key={`reset-email-${fieldErrors.resetEmail ? shakeTrigger : 0}`}
                     className={fieldErrors.resetEmail ? 'animate-input-shake' : ''}
                   >
                     <input
@@ -822,7 +817,6 @@ export default function AuthScreen() {
                     Nombre completo
                   </label>
                   <div
-                    key={`reg-nombre-${fieldErrors.regNombre ? shakeTrigger : 0}`}
                     className={fieldErrors.regNombre ? 'animate-input-shake' : ''}
                   >
                     <input
@@ -868,7 +862,6 @@ export default function AuthScreen() {
                     Correo electrónico
                   </label>
                   <div
-                    key={`reg-email-${fieldErrors.regEmail ? shakeTrigger : 0}`}
                     className={fieldErrors.regEmail ? 'animate-input-shake' : ''}
                   >
                     <input
@@ -917,7 +910,6 @@ export default function AuthScreen() {
                         Contraseña
                       </label>
                       <div
-                        key={`reg-pass-${fieldErrors.regPassword ? shakeTrigger : 0}`}
                         className={`relative ${
                           fieldErrors.regPassword ? 'animate-input-shake' : ''
                         }`}
@@ -933,7 +925,7 @@ export default function AuthScreen() {
                             clearFieldError('regPassword');
                             if (!regConfirmPassword || nextPass === regConfirmPassword) {
                               clearFieldError('regConfirmPassword');
-                            } else if (fieldErrors.regConfirmPassword) {
+                            } else if (confirmPasswordTouched || fieldErrors.regConfirmPassword) {
                               setFieldErrors((prev) => ({
                                 ...prev,
                                 regConfirmPassword: 'Las contraseñas no coinciden',
@@ -991,7 +983,6 @@ export default function AuthScreen() {
                         Repetir contraseña
                       </label>
                       <div
-                        key={`reg-confirm-${fieldErrors.regConfirmPassword ? shakeTrigger : 0}`}
                         className={`relative ${
                           fieldErrors.regConfirmPassword
                             ? 'animate-input-shake'
@@ -1008,7 +999,7 @@ export default function AuthScreen() {
                             setRegConfirmPassword(nextConfirm);
                             if (!nextConfirm || regPassword === nextConfirm) {
                               clearFieldError('regConfirmPassword');
-                            } else {
+                            } else if (confirmPasswordTouched) {
                               setFieldErrors((prev) => ({
                                 ...prev,
                                 regConfirmPassword: 'Las contraseñas no coinciden',
@@ -1016,6 +1007,7 @@ export default function AuthScreen() {
                             }
                           }}
                           onBlur={() => {
+                            setConfirmPasswordTouched(true);
                             if (regConfirmPassword.length > 0) {
                               const err = validateConfirmPassword(
                                 regPassword,
