@@ -1,0 +1,247 @@
+import crypto from 'node:crypto';
+import cors from 'cors';
+import dotenv from 'dotenv';
+import express, { type Response } from 'express';
+import helmet from 'helmet';
+import {
+  getAdminFirestore,
+  initFirebaseAdmin,
+  requireRole,
+  type AuthenticatedRequest,
+  type UserRole,
+} from './authMiddleware.js';
+import {
+  AES_GCM_IV_BYTES,
+  PBKDF2_DIGEST,
+  PBKDF2_ITERATIONS,
+  SALT_BYTES,
+  decryptWithKeyRing,
+  encryptWithKeyRing,
+  loadKeyRingFromEnv,
+} from './cryptoEngine.js';
+
+dotenv.config();
+
+const PORT = Number(process.env.PORT ?? 4000);
+const ALLOWED_ORIGINS = (process.env.CORS_ORIGIN ?? 'http://localhost:5173')
+  .split(',')
+  .map((origin) => origin.trim())
+  .filter(Boolean);
+
+const ALL_AUTHENTICATED_ROLES: readonly UserRole[] = [
+  'Administrador',
+  'Supervisor',
+  'Encargado de cultivo',
+];
+
+const keyRing = loadKeyRingFromEnv(process.env);
+initFirebaseAdmin();
+
+const app = express();
+app.use(helmet());
+app.use(
+  cors({
+    origin: ALLOWED_ORIGINS.length === 1 ? ALLOWED_ORIGINS[0] : ALLOWED_ORIGINS,
+    methods: ['GET', 'POST', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization'],
+  }),
+);
+app.use(express.json({ limit: '256kb' }));
+
+app.get('/health', (_req, res: Response) => {
+  res.json({
+    ok: true,
+    service: 'aquaplants-crypto-service',
+    activeKeyVersion: keyRing.activeVersion,
+  });
+});
+
+app.get(
+  '/api/crypto/status',
+  requireRole(ALL_AUTHENTICATED_ROLES),
+  (_req: AuthenticatedRequest, res: Response) => {
+    res.json({
+      activeVersion: keyRing.activeVersion,
+      supportedVersions: Object.keys(keyRing.keys),
+      algorithm: 'AES-256-GCM',
+      kdf: `PBKDF2-HMAC-${PBKDF2_DIGEST.toUpperCase()}`,
+      iterations: PBKDF2_ITERATIONS,
+      saltBytes: SALT_BYTES,
+      ivBytes: AES_GCM_IV_BYTES,
+    });
+  },
+);
+
+/**
+ * Cifra campos sensibles usando la clave maestra activa del servidor (solo Administrador).
+ */
+app.post(
+  '/api/crypto/encrypt',
+  requireRole(['Administrador']),
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const body = req.body as { items?: unknown };
+      if (!Array.isArray(body?.items) || body.items.length === 0 || body.items.length > 50) {
+        res.status(400).json({ error: 'Se requiere "items" (arreglo de 1 a 50 textos).' });
+        return;
+      }
+
+      const plainItems: string[] = [];
+      for (const item of body.items) {
+        if (typeof item !== 'string' || item.trim().length === 0 || item.length > 500) {
+          res.status(400).json({ error: 'Cada elemento a cifrar debe ser texto no vacío (<= 500 chars).' });
+          return;
+        }
+        plainItems.push(item);
+      }
+
+      const encrypted = await Promise.all(
+        plainItems.map((plainText) => encryptWithKeyRing(plainText, keyRing)),
+      );
+
+      res.json({
+        encrypted,
+        keyVersion: keyRing.activeVersion,
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Error al cifrar datos.';
+      res.status(500).json({ error: message });
+    }
+  },
+);
+
+/**
+ * Descifra payloads versionados para perfiles autenticados autorizados.
+ * Soporta descifrado de versiones anteriores presentes en el anillo de claves.
+ */
+app.post(
+  '/api/crypto/decrypt',
+  requireRole(ALL_AUTHENTICATED_ROLES),
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const body = req.body as { payloads?: unknown };
+      if (!Array.isArray(body?.payloads) || body.payloads.length > 200) {
+        res.status(400).json({ error: 'Se requiere "payloads" (arreglo de hasta 200 elementos).' });
+        return;
+      }
+
+      const results = await Promise.all(
+        body.payloads.map(async (payload) => {
+          if (typeof payload !== 'string' || payload.trim().length === 0) {
+            return { ok: false, value: '', error: 'Payload vacío o inválido.' };
+          }
+          try {
+            const decrypted = await decryptWithKeyRing(payload, keyRing);
+            return {
+              ok: true,
+              value: decrypted.plainText,
+              keyVersion: decrypted.keyVersion,
+              needsRotation: decrypted.needsRotation,
+            };
+          } catch {
+            return {
+              ok: false,
+              value: 'Error de descifrado: clave criptográfica inválida o payload corrupto.',
+            };
+          }
+        }),
+      );
+
+      res.json({ decrypted: results });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Error al descifrar datos.';
+      res.status(500).json({ error: message });
+    }
+  },
+);
+
+/**
+ * Rota los registros existentes de `instalaciones` hacia `keyRing.activeVersion` (solo Administrador).
+ */
+app.post(
+  '/api/crypto/rotate',
+  requireRole(['Administrador']),
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const firestore = getAdminFirestore();
+      const snapshot = await firestore.collection('instalaciones').get();
+
+      let inspected = 0;
+      let rotated = 0;
+      const batch = firestore.batch();
+
+      for (const docSnap of snapshot.docs) {
+        inspected += 1;
+        const data = docSnap.data();
+        const ubicacionCifrada = String(data.ubicacion_cifrada ?? '');
+        const tokenCifrado = String(data.token_dispositivo_cifrado ?? '');
+
+        let nextUbicacion = ubicacionCifrada;
+        let nextToken = tokenCifrado;
+        let docNeedsUpdate = false;
+
+        if (ubicacionCifrada) {
+          const decUbicacion = await decryptWithKeyRing(ubicacionCifrada, keyRing);
+          if (decUbicacion.needsRotation) {
+            nextUbicacion = await encryptWithKeyRing(decUbicacion.plainText, keyRing);
+            docNeedsUpdate = true;
+          }
+        }
+
+        if (tokenCifrado) {
+          const decToken = await decryptWithKeyRing(tokenCifrado, keyRing);
+          if (decToken.needsRotation) {
+            nextToken = await encryptWithKeyRing(decToken.plainText, keyRing);
+            docNeedsUpdate = true;
+          }
+        }
+
+        if (docNeedsUpdate) {
+          batch.update(docSnap.ref, {
+            ubicacion_cifrada: nextUbicacion,
+            token_dispositivo_cifrado: nextToken,
+          });
+          rotated += 1;
+        }
+      }
+
+      if (rotated > 0) {
+        const actor = req.authUser!;
+        const timestamp = new Date().toISOString();
+        const detalle = `Rotación criptográfica ejecutada hacia ${keyRing.activeVersion}: ${rotated}/${inspected} instalaciones re-cifradas`;
+        const hashEvento = crypto
+          .createHash('sha256')
+          .update(`${actor.uid}|ROTACION_CLAVE_MAESTRA|${detalle}|${timestamp}`)
+          .digest('hex');
+
+        const auditRef = firestore.collection('audit_logs').doc();
+        batch.set(auditRef, {
+          uid: actor.uid,
+          email: actor.email,
+          rol: actor.rol,
+          accion: 'ROTACION_CLAVE_MAESTRA',
+          detalle,
+          timestamp,
+          hash_evento: hashEvento,
+        });
+
+        await batch.commit();
+      }
+
+      res.json({
+        activeVersion: keyRing.activeVersion,
+        inspected,
+        rotated,
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Error durante la rotación de claves.';
+      res.status(500).json({ error: message });
+    }
+  },
+);
+
+app.listen(PORT, () => {
+  console.log(
+    `[aquaplants-crypto-service] Escuchando en puerto ${PORT} (versión activa: ${keyRing.activeVersion})`,
+  );
+});
