@@ -23,7 +23,6 @@ import {
   generarValorNormalAleatorio,
   obtenerCantidadColaOffline,
   procesarMedicion,
-  reabrirAlerta,
   resolverAlerta,
   sincronizarColaOffline,
   subscribeAlertas,
@@ -323,13 +322,12 @@ export default function IotSimulator({ profile, userUid, userEmail }: IotSimulat
   }
 
   async function handleToggleAlerta(alerta: Alerta) {
+    if (alerta.estado !== 'Activa') {
+      return;
+    }
     setResolvingAlertId(alerta.id);
     try {
-      if (alerta.estado === 'Activa') {
-        await resolverAlerta(alerta.id, alerta.id_sensor, actor);
-      } else {
-        await reabrirAlerta(alerta.id, alerta.id_sensor, actor);
-      }
+      await resolverAlerta(alerta.id, alerta.id_sensor, actor, { causa_raiz: 'Otro' });
     } finally {
       setResolvingAlertId(null);
     }

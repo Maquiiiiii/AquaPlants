@@ -89,6 +89,16 @@ export type NivelAlerta = (typeof NIVELES_ALERTA)[number];
 export const ESTADOS_ALERTA = ['Activa', 'Resuelta'] as const;
 export type EstadoAlerta = (typeof ESTADOS_ALERTA)[number];
 
+export const CAUSAS_RAIZ_ALERTA = [
+  'Obstrucción',
+  'Fuga',
+  'Sensor descalibrado',
+  'Falla eléctrica',
+  'Error de dosificación',
+  'Otro',
+] as const;
+export type CausaRaizAlerta = (typeof CAUSAS_RAIZ_ALERTA)[number];
+
 export interface Medicion {
   id: string;
   id_sistema: string;
@@ -114,6 +124,11 @@ export interface Alerta {
   nivel: NivelAlerta;
   estado: EstadoAlerta;
   timestamp: string;
+  causa_raiz?: CausaRaizAlerta;
+  resuelta_por?: string;
+  resuelta_por_uid?: string;
+  resuelta_en?: string;
+  accion_correctiva?: string;
 }
 
 export interface StressTestResult {

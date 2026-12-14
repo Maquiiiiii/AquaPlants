@@ -6,6 +6,7 @@ import {
   onSnapshot,
   orderBy,
   query,
+  serverTimestamp,
   startAfter,
   updateDoc,
   where,
@@ -27,11 +28,13 @@ import {
 } from '../security/offlineCrypto';
 import { chunkQueryIds, type AccessScope, type CrudActor } from './crudService';
 import {
+  CAUSAS_RAIZ_ALERTA,
   ESTADOS_ALERTA,
   ESTADOS_MEDICION,
   NIVELES_ALERTA,
   TIPOS_VARIABLE,
   type Alerta,
+  type CausaRaizAlerta,
   type EstadoAlerta,
   type EstadoMedicion,
   type Medicion,
@@ -454,28 +457,7 @@ export function subscribeAlertas(
     onSnapshot(
       q,
       (snapshot) => {
-        const items: Alerta[] = snapshot.docs.map((docSnap) => {
-          const data = docSnap.data();
-          const nivel: NivelAlerta = isValidEnum(data.nivel, NIVELES_ALERTA)
-            ? data.nivel
-            : 'Advertencia';
-          const estado: EstadoAlerta = isValidEnum(data.estado, ESTADOS_ALERTA)
-            ? data.estado
-            : 'Activa';
-
-          return {
-            id: docSnap.id,
-            id_sistema: String(data.id_sistema ?? ''),
-            id_sensor: String(data.id_sensor ?? ''),
-            tipo_variable: String(data.tipo_variable ?? ''),
-            valor_registrado: Number(data.valor_registrado ?? 0),
-            umbral_superado: String(data.umbral_superado ?? ''),
-            mensaje: String(data.mensaje ?? ''),
-            nivel,
-            estado,
-            timestamp: String(data.timestamp ?? ''),
-          };
-        });
+        const items: Alerta[] = snapshot.docs.map((docSnap) => mapAlertaDoc(docSnap));
         chunkResults.set(chunkIdx, items);
         emitMerged();
       },
@@ -520,6 +502,28 @@ function mapMedicionDoc(docSnap: QueryDocumentSnapshot<DocumentData>): Medicion 
   };
 }
 
+function normalizeTimestampToIso(value: unknown): string | undefined {
+  if (typeof value === 'string' && value.trim().length > 0) {
+    return value.trim();
+  }
+  if (value && typeof value === 'object') {
+    if ('toDate' in value && typeof (value as { toDate: unknown }).toDate === 'function') {
+      const date = (value as { toDate: () => Date }).toDate();
+      if (!Number.isNaN(date.getTime())) {
+        return date.toISOString();
+      }
+    }
+    if ('seconds' in value && typeof (value as { seconds: unknown }).seconds === 'number') {
+      const ms = (value as { seconds: number }).seconds * 1000;
+      const date = new Date(ms);
+      if (!Number.isNaN(date.getTime())) {
+        return date.toISOString();
+      }
+    }
+  }
+  return undefined;
+}
+
 function mapAlertaDoc(docSnap: QueryDocumentSnapshot<DocumentData>): Alerta {
   const data = docSnap.data();
   const nivel: NivelAlerta = isValidEnum(data.nivel, NIVELES_ALERTA)
@@ -528,6 +532,12 @@ function mapAlertaDoc(docSnap: QueryDocumentSnapshot<DocumentData>): Alerta {
   const estado: EstadoAlerta = isValidEnum(data.estado, ESTADOS_ALERTA)
     ? data.estado
     : 'Activa';
+  const causaRaiz: CausaRaizAlerta | undefined = isValidEnum(
+    data.causa_raiz,
+    CAUSAS_RAIZ_ALERTA,
+  )
+    ? data.causa_raiz
+    : undefined;
 
   return {
     id: docSnap.id,
@@ -539,7 +549,18 @@ function mapAlertaDoc(docSnap: QueryDocumentSnapshot<DocumentData>): Alerta {
     mensaje: String(data.mensaje ?? ''),
     nivel,
     estado,
-    timestamp: String(data.timestamp ?? ''),
+    timestamp: normalizeTimestampToIso(data.timestamp) ?? String(data.timestamp ?? ''),
+    ...(causaRaiz ? { causa_raiz: causaRaiz } : {}),
+    ...(typeof data.resuelta_por === 'string' ? { resuelta_por: data.resuelta_por } : {}),
+    ...(typeof data.resuelta_por_uid === 'string'
+      ? { resuelta_por_uid: data.resuelta_por_uid }
+      : {}),
+    ...(normalizeTimestampToIso(data.resuelta_en)
+      ? { resuelta_en: normalizeTimestampToIso(data.resuelta_en) }
+      : {}),
+    ...(typeof data.accion_correctiva === 'string'
+      ? { accion_correctiva: data.accion_correctiva }
+      : {}),
   };
 }
 
@@ -611,14 +632,68 @@ export async function fetchAlertasPage(
   };
 }
 
+export interface ResolverAlertaInput {
+  causa_raiz: CausaRaizAlerta;
+  accion_correctiva?: string;
+}
+
 export async function resolverAlerta(
   alertaId: string,
   idSensor: string,
   actor: CrudActor,
+  resolution: ResolverAlertaInput,
 ): Promise<void> {
   const firestore = requireFirestore();
-  await updateDoc(doc(firestore, 'alertas', alertaId), {
+  if (!isValidEnum(resolution.causa_raiz, CAUSAS_RAIZ_ALERTA)) {
+    throw new Error('Debes seleccionar una causa raíz válida para resolver la alerta.');
+  }
+
+  const cleanAction =
+    typeof resolution.accion_correctiva === 'string'
+      ? sanitizeInput(resolution.accion_correctiva)
+      : '';
+
+  if (cleanAction.length > 0 && (cleanAction.length < 5 || cleanAction.length > 300)) {
+    throw new Error('La acción correctiva debe tener entre 5 y 300 caracteres.');
+  }
+
+  const updatePayload: Record<string, unknown> = {
     estado: 'Resuelta',
+    causa_raiz: resolution.causa_raiz,
+    resuelta_por: sanitizeInput(actor.email) || actor.uid,
+    resuelta_por_uid: actor.uid,
+    resuelta_en: serverTimestamp(),
+  };
+
+  if (cleanAction.length > 0) {
+    updatePayload.accion_correctiva = cleanAction;
+  }
+
+  await updateDoc(doc(firestore, 'alertas', alertaId), updatePayload);
+
+  await logAuditEvent({
+    uid: actor.uid,
+    email: actor.email,
+    rol: actor.rol,
+    accion: 'RESOLVER_ALERTA',
+    detalle: `Alerta ${alertaId} (sensor ${sanitizeInput(idSensor)}) resuelta — Causa raíz: ${resolution.causa_raiz}`,
+  });
+}
+
+export async function actualizarAccionCorrectivaAlerta(
+  alertaId: string,
+  idSensor: string,
+  accionCorrectiva: string,
+  actor: CrudActor,
+): Promise<void> {
+  const firestore = requireFirestore();
+  const cleanAction = sanitizeInput(accionCorrectiva);
+  if (cleanAction.length < 5 || cleanAction.length > 300) {
+    throw new Error('La acción correctiva debe tener entre 5 y 300 caracteres.');
+  }
+
+  await updateDoc(doc(firestore, 'alertas', alertaId), {
+    accion_correctiva: cleanAction,
   });
 
   await logAuditEvent({
@@ -626,25 +701,6 @@ export async function resolverAlerta(
     email: actor.email,
     rol: actor.rol,
     accion: 'RESOLVER_ALERTA',
-    detalle: `Alerta ${alertaId} (sensor ${sanitizeInput(idSensor)}) marcada como Resuelta`,
-  });
-}
-
-export async function reabrirAlerta(
-  alertaId: string,
-  idSensor: string,
-  actor: CrudActor,
-): Promise<void> {
-  const firestore = requireFirestore();
-  await updateDoc(doc(firestore, 'alertas', alertaId), {
-    estado: 'Activa',
-  });
-
-  await logAuditEvent({
-    uid: actor.uid,
-    email: actor.email,
-    rol: actor.rol,
-    accion: 'REABRIR_ALERTA',
-    detalle: `Alerta ${alertaId} (sensor ${sanitizeInput(idSensor)}) reabierta como Activa`,
+    detalle: `Acción correctiva actualizada en alerta ${alertaId} (sensor ${sanitizeInput(idSensor)})`,
   });
 }

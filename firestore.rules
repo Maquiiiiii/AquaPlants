@@ -289,6 +289,17 @@ service cloud.firestore {
         && data.hash_integridad.matches('^[a-f0-9]{64}$');
     }
 
+    function isValidCausaRaiz(value) {
+      return value in [
+        'Obstrucción',
+        'Fuga',
+        'Sensor descalibrado',
+        'Falla eléctrica',
+        'Error de dosificación',
+        'Otro'
+      ];
+    }
+
     function isValidAlerta(data) {
       return hasRequiredFields([
           'id_sistema',
@@ -310,7 +321,12 @@ service cloud.firestore {
           'mensaje',
           'nivel',
           'estado',
-          'timestamp'
+          'timestamp',
+          'causa_raiz',
+          'resuelta_por',
+          'resuelta_por_uid',
+          'resuelta_en',
+          'accion_correctiva'
         ])
         && isValidNonEmptyString(data.id_sistema, 1, 100)
         && isValidNonEmptyString(data.id_sensor, 1, 100)
@@ -320,13 +336,36 @@ service cloud.firestore {
         && isValidNonEmptyString(data.mensaje, 1, 500)
         && data.nivel in ['Crítica', 'Advertencia']
         && data.estado in ['Activa', 'Resuelta']
-        && isValidIsoTimestamp(data.timestamp);
+        && isValidIsoTimestamp(data.timestamp)
+        && (!('causa_raiz' in data) || isValidCausaRaiz(data.causa_raiz))
+        && (!('resuelta_por' in data) || isValidNonEmptyString(data.resuelta_por, 1, 150))
+        && (!('resuelta_por_uid' in data) || isValidNonEmptyString(data.resuelta_por_uid, 1, 128))
+        && (!('resuelta_en' in data) || data.resuelta_en is timestamp || isValidIsoTimestamp(data.resuelta_en))
+        && (!('accion_correctiva' in data) || isValidNonEmptyString(data.accion_correctiva, 5, 300));
     }
 
     function isValidAlertaUpdate() {
+      let affected = request.resource.data.diff(resource.data).affectedKeys();
       return isValidAlerta(request.resource.data)
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['estado'])
-        && request.resource.data.estado in ['Activa', 'Resuelta'];
+        && (
+          // Transición Activa -> Resuelta (inmutable tras cierre; anti-falsificación de UID y serverTimestamp)
+          (resource.data.estado == 'Activa'
+            && request.resource.data.estado == 'Resuelta'
+            && affected.hasAll(['estado', 'causa_raiz', 'resuelta_por', 'resuelta_por_uid', 'resuelta_en'])
+            && affected.hasOnly(['estado', 'causa_raiz', 'resuelta_por', 'resuelta_por_uid', 'resuelta_en', 'accion_correctiva'])
+            && isValidCausaRaiz(request.resource.data.causa_raiz)
+            && isValidNonEmptyString(request.resource.data.resuelta_por, 1, 150)
+            && request.resource.data.resuelta_por_uid == request.auth.uid
+            && request.resource.data.resuelta_en == request.time
+            && (!('accion_correctiva' in request.resource.data)
+              || isValidNonEmptyString(request.resource.data.accion_correctiva, 5, 300)))
+          ||
+          // Edición posterior permitida solo para completar/actualizar accion_correctiva en alerta ya Resuelta
+          (resource.data.estado == 'Resuelta'
+            && request.resource.data.estado == 'Resuelta'
+            && affected.hasOnly(['accion_correctiva'])
+            && isValidNonEmptyString(request.resource.data.accion_correctiva, 5, 300))
+        );
     }
 
     // ===============================================================
