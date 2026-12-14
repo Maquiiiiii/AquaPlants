@@ -6,7 +6,6 @@ import {
   BarChart3,
   BellRing,
   Building2,
-  Check,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
@@ -49,7 +48,6 @@ import type { UserProfile } from '../types/auth';
 import {
   CAUSAS_RAIZ_ALERTA,
   TIPOS_VARIABLE,
-  UNIDAD_POR_VARIABLE,
   type Alerta,
   type CausaRaizAlerta,
   type Cultivo,
@@ -75,6 +73,7 @@ import {
   measureServerClockOffsetMs,
 } from '../utils/connectionStatus';
 import { formatVariableLabel } from '../utils/formatters';
+import ActiveAlertRow from './ActiveAlertRow';
 import CustomSelect from './CustomSelect';
 
 interface DashboardMonitorProps {
@@ -300,48 +299,6 @@ function formatAlertTimestamp(isoString: string): {
   return { relative, exact };
 }
 
-function parseAlertDiagnosis(
-  alerta: Alerta,
-  sensores: Sensor[],
-): { unit: string; limitLabel: string; diagnosis: string } {
-  const sensor = sensores.find((s) => s.id_sensor === alerta.id_sensor);
-  const rawUnit =
-    sensor?.unidad ??
-    UNIDAD_POR_VARIABLE[alerta.tipo_variable as TipoVariable] ??
-    '';
-  const unit = formatUnit(rawUnit);
-
-  const match = alerta.umbral_superado.match(/(-?\d+(?:[.,]\d+)?)/);
-  const limitNum = match ? Number(match[1].replace(',', '.')) : NaN;
-  const lower = alerta.umbral_superado.toLowerCase();
-  const isMin = lower.includes('mín') || lower.includes('min');
-  const isMax = lower.includes('máx') || lower.includes('max');
-
-  if (!Number.isNaN(limitNum) && (isMin || isMax)) {
-    const unitSuffix = unit ? ` ${unit}` : '';
-    if (isMin) {
-      const diff = Math.abs(Number((limitNum - alerta.valor_registrado).toFixed(2)));
-      return {
-        unit,
-        limitLabel: `Mín. permitido: ${limitNum}${unitSuffix}`,
-        diagnosis: `Por debajo del límite inferior (-${diff}${unitSuffix})`,
-      };
-    }
-    const diff = Math.abs(Number((alerta.valor_registrado - limitNum).toFixed(2)));
-    return {
-      unit,
-      limitLabel: `Máx. permitido: ${limitNum}${unitSuffix}`,
-      diagnosis: `Por encima del límite superior (+${diff}${unitSuffix})`,
-    };
-  }
-
-  return {
-    unit,
-    limitLabel: formatUnit(alerta.umbral_superado),
-    diagnosis: formatVariableLabel(alerta.mensaje),
-  };
-}
-
 interface CustomTooltipProps {
   active?: boolean;
   payload?: Array<{ payload?: ChartPoint }>;
@@ -499,6 +456,11 @@ export default function DashboardMonitor({
   const [chartSensorId, setChartSensorId] = useState<string>('');
   const [hiddenChartSensorIds, setHiddenChartSensorIds] = useState<string[]>([]);
   const [hoveredChartSensorId, setHoveredChartSensorId] = useState<string | null>(null);
+  const [brushRange, setBrushRange] = useState<{
+    seriesKey: string;
+    startIndex: number;
+    endIndex: number;
+  } | null>(null);
   const [chartTimePreset, setChartTimePreset] = useState<ChartTimePreset>('global');
   const [chartCustomMode, setChartCustomMode] = useState<'hours' | 'days' | 'dates'>('days');
   const [chartCustomHours, setChartCustomHours] = useState<string>('6');
@@ -761,6 +723,27 @@ export default function DashboardMonitor({
 
   // Alertas activas visibles según la Instalación seleccionada en el header (desacoplado del gráfico)
   const filteredActiveAlerts = resumen.alertasActivas;
+
+  const instalacionesById = useMemo(
+    () => new Map(instalaciones.map((inst) => [inst.id_sistema, inst])),
+    [instalaciones],
+  );
+
+  const activeCultivoBySystem = useMemo(() => {
+    const map = new Map<string, Cultivo>();
+    for (const c of cultivos) {
+      const existing = map.get(c.id_sistema);
+      if (!existing || (existing.estado !== 'Activo' && c.estado === 'Activo')) {
+        map.set(c.id_sistema, c);
+      }
+    }
+    return map;
+  }, [cultivos]);
+
+  const sensorsById = useMemo(
+    () => new Map(sensores.map((sen) => [sen.id_sensor, sen])),
+    [sensores],
+  );
 
   // Lote seguro para "Resolver lote": coincide exactamente con Alertas Activas visibles
   const batchResolvableAlerts = useMemo(() => {
@@ -2108,38 +2091,62 @@ export default function DashboardMonitor({
             </p>
           </div>
         ) : (
-          <div className={realChartPointsCount > 20 ? 'h-80 w-full' : 'h-72 w-full'}>
-            <ResponsiveContainer width="100%" height="100%">
-              <AreaChart
-                key={`${effectiveChartVariable}-${activeChartSensorId ?? 'all'}`}
-                data={chartData}
-                margin={{ top: 12, right: 20, left: 0, bottom: 4 }}
-              >
-                <defs>
-                  <linearGradient id="aquaplantsAreaGrad" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="#00753A" stopOpacity={0.18} />
-                    <stop offset="100%" stopColor="#00753A" stopOpacity={0} />
-                  </linearGradient>
-                </defs>
-                <CartesianGrid vertical={false} stroke="#F1F5F9" />
-                <XAxis
-                  dataKey="timestampMs"
-                  type="number"
-                  scale="time"
-                  domain={['dataMin', 'dataMax']}
-                  tickFormatter={formatChartAxisTick}
-                  minTickGap={48}
-                  dy={8}
-                  tick={{ fill: '#64748B', fontSize: 11 }}
-                  axisLine={false}
-                  tickLine={false}
-                />
-                <YAxis
-                  dx={-6}
-                  tick={{ fill: '#64748B', fontSize: 12 }}
-                  axisLine={false}
-                  tickLine={false}
-                />
+          (() => {
+            const showBrush = realChartPointsCount > 20 && chartData.length > 1;
+            const brushSeriesKey = `${effectiveChartVariable}-${activeChartSensorId ?? 'all'}-${chartTimePreset}-${chartData.length}`;
+            const maxBrushIndex = Math.max(chartData.length - 1, 1);
+            const activeBrushStart =
+              brushRange?.seriesKey === brushSeriesKey
+                ? Math.max(0, Math.min(brushRange.startIndex, maxBrushIndex))
+                : 0;
+            const activeBrushEnd =
+              brushRange?.seriesKey === brushSeriesKey
+                ? Math.max(activeBrushStart, Math.min(brushRange.endIndex, maxBrushIndex))
+                : maxBrushIndex;
+            const startRatio = activeBrushStart / maxBrushIndex;
+            const endRatio = activeBrushEnd / maxBrushIndex;
+            const isNarrowBrush = endRatio - startRatio < 0.15;
+            const startBrushLabel = showBrush
+              ? formatChartAxisTick(chartData[activeBrushStart].timestampMs)
+              : '';
+            const endBrushLabel = showBrush
+              ? formatChartAxisTick(chartData[activeBrushEnd].timestampMs)
+              : '';
+
+            return (
+              <div className={`relative ${realChartPointsCount > 20 ? 'h-80 w-full' : 'h-72 w-full'}`}>
+                <ResponsiveContainer width="100%" height="100%">
+                  <AreaChart
+                    key={`${effectiveChartVariable}-${activeChartSensorId ?? 'all'}`}
+                    data={chartData}
+                    margin={{ top: 12, right: 20, left: 0, bottom: 4 }}
+                  >
+                    <defs>
+                      <linearGradient id="aquaplantsAreaGrad" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0%" stopColor="#00753A" stopOpacity={0.18} />
+                        <stop offset="100%" stopColor="#00753A" stopOpacity={0} />
+                      </linearGradient>
+                    </defs>
+                    <CartesianGrid vertical={false} stroke="#F1F5F9" />
+                    <XAxis
+                      dataKey="timestampMs"
+                      type="number"
+                      scale="time"
+                      domain={['dataMin', 'dataMax']}
+                      tickFormatter={formatChartAxisTick}
+                      minTickGap={48}
+                      dy={8}
+                      tick={{ fill: '#64748B', fontSize: 11 }}
+                      axisLine={false}
+                      tickLine={false}
+                    />
+                    <YAxis
+                      width={60}
+                      dx={-6}
+                      tick={{ fill: '#64748B', fontSize: 12 }}
+                      axisLine={false}
+                      tickLine={false}
+                    />
                 {referenceThresholds && (
                   <ReferenceArea
                     y1={referenceThresholds.umbralMin}
@@ -2337,18 +2344,89 @@ export default function DashboardMonitor({
                     activeDot={{ r: 5, fill: '#00753A', stroke: '#FFFFFF', strokeWidth: 2 }}
                   />
                 )}
-                {realChartPointsCount > 20 && (
+                {showBrush && (
                   <Brush
                     dataKey="timestampMs"
                     height={24}
                     stroke="#00753A"
                     fill="#F4F6F5"
-                    tickFormatter={formatChartAxisTick}
+                    tickFormatter={() => ''}
+                    onChange={(range) => {
+                      if (
+                        typeof range?.startIndex === 'number' &&
+                        typeof range?.endIndex === 'number'
+                      ) {
+                        setBrushRange({
+                          seriesKey: brushSeriesKey,
+                          startIndex: range.startIndex,
+                          endIndex: range.endIndex,
+                        });
+                      }
+                    }}
                   />
                 )}
               </AreaChart>
             </ResponsiveContainer>
+            {showBrush && (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute right-[20px] bottom-[4px] left-[60px] h-[24px]"
+              >
+                {isNarrowBrush ? (
+                  <span
+                    className={`pointer-events-none absolute top-1/2 -translate-y-1/2 whitespace-nowrap rounded bg-white/90 px-1.5 py-0.5 text-[11px] font-medium text-[#00753A] tabular-nums shadow-2xs ${
+                      (startRatio + endRatio) / 2 >= 0.85
+                        ? '-translate-x-full'
+                        : (startRatio + endRatio) / 2 <= 0.15
+                          ? ''
+                          : '-translate-x-1/2'
+                    }`}
+                    style={{
+                      left:
+                        (startRatio + endRatio) / 2 >= 0.85
+                          ? `calc(${endRatio * 100}% - 8px)`
+                          : (startRatio + endRatio) / 2 <= 0.15
+                            ? `calc(${startRatio * 100}% + 8px)`
+                            : `${((startRatio + endRatio) / 2) * 100}%`,
+                    }}
+                  >
+                    {startBrushLabel} – {endBrushLabel}
+                  </span>
+                ) : (
+                  <>
+                    <span
+                      className={`pointer-events-none absolute top-1/2 -translate-y-1/2 whitespace-nowrap rounded bg-white/85 px-1 text-[11px] font-medium text-[#00753A] tabular-nums ${
+                        startRatio <= 0.15 ? '' : '-translate-x-full'
+                      }`}
+                      style={{
+                        left:
+                          startRatio <= 0.15
+                            ? `calc(${startRatio * 100}% + 8px)`
+                            : `calc(${startRatio * 100}% - 8px)`,
+                      }}
+                    >
+                      {startBrushLabel}
+                    </span>
+                    <span
+                      className={`pointer-events-none absolute top-1/2 -translate-y-1/2 whitespace-nowrap rounded bg-white/85 px-1 text-[11px] font-medium text-[#00753A] tabular-nums ${
+                        endRatio >= 0.85 ? '-translate-x-full' : ''
+                      }`}
+                      style={{
+                        left:
+                          endRatio >= 0.85
+                            ? `calc(${endRatio * 100}% - 8px)`
+                            : `calc(${endRatio * 100}% + 8px)`,
+                      }}
+                    >
+                      {endBrushLabel}
+                    </span>
+                  </>
+                )}
+              </div>
+            )}
           </div>
+            );
+          })()
         )}
       </section>
 
@@ -2425,12 +2503,43 @@ export default function DashboardMonitor({
           </div>
         </div>
 
-        <div className="overflow-x-auto">
+        {/* Vista móvil y tablet (360px - 768px): tarjetas apiladas */}
+        <div className="space-y-3 lg:hidden">
+          {filteredActiveAlerts.length === 0 ? (
+            <div className="rounded-2xl bg-white/80 px-4 py-8 text-center text-sm text-slate-600">
+              <span className="inline-flex items-center gap-1.5 font-medium text-[#00753A]">
+                <CheckCircle2 className="h-4 w-4" />
+                No hay alertas activas pendientes de atención.
+              </span>
+            </div>
+          ) : (
+            filteredActiveAlerts.map((alerta) => {
+              const ts = formatAlertTimestamp(alerta.timestamp);
+              return (
+                <ActiveAlertRow
+                  key={alerta.id}
+                  alerta={alerta}
+                  instalacion={instalacionesById.get(alerta.id_sistema)}
+                  cultivo={activeCultivoBySystem.get(alerta.id_sistema)}
+                  sensor={sensorsById.get(alerta.id_sensor)}
+                  variant="card"
+                  timestampRelative={ts.relative}
+                  timestampExact={ts.exact}
+                  canResolve={canResolveAlerts}
+                  onResolve={openResolveSingleModal}
+                />
+              );
+            })
+          )}
+        </div>
+
+        {/* Vista desktop (>= 1024px): tabla enriquecida */}
+        <div className="hidden overflow-x-auto lg:block">
           <table className="w-full border-collapse text-left text-sm">
             <thead>
               <tr className="border-b border-[#F5E2E2] text-xs font-semibold tracking-wider text-[#8C3B36]/80 uppercase">
                 <th className="px-3 py-2.5">Severidad</th>
-                <th className="px-3 py-2.5">Instalación</th>
+                <th className="px-3 py-2.5">Instalación / Cultivo</th>
                 <th className="px-3 py-2.5">Sensor / Variable</th>
                 <th className="px-3 py-2.5">Valor / Umbral</th>
                 <th className="px-3 py-2.5">Diagnóstico</th>
@@ -2451,70 +2560,19 @@ export default function DashboardMonitor({
               ) : (
                 filteredActiveAlerts.map((alerta) => {
                   const ts = formatAlertTimestamp(alerta.timestamp);
-                  const diag = parseAlertDiagnosis(alerta, sensores);
-
                   return (
-                    <tr
+                    <ActiveAlertRow
                       key={alerta.id}
-                      className="transition-colors hover:bg-[#FAF0F0]/80"
-                    >
-                      <td className="whitespace-nowrap px-3 py-3.5">
-                        <span
-                          className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold ${
-                            alerta.nivel === 'Crítica'
-                              ? 'bg-[#FAD5CE] text-[#5C1D16]'
-                              : 'bg-[#F3E5D8] text-[#5C3419]'
-                          }`}
-                        >
-                          {alerta.nivel}
-                        </span>
-                      </td>
-                      <td className="whitespace-nowrap px-3 py-3.5 font-sans font-medium text-slate-800 tabular-nums">
-                        {alerta.id_sistema}
-                      </td>
-                      <td className="whitespace-nowrap px-3 py-3.5 text-slate-700">
-                        <span className="font-sans font-medium text-slate-800 tabular-nums">
-                          {alerta.id_sensor}
-                        </span>{' '}
-                        · {formatVariableLabel(alerta.tipo_variable)}
-                      </td>
-                      <td className="whitespace-nowrap px-3 py-3.5">
-                        <p className="font-bold text-slate-900 tabular-nums">
-                          {alerta.valor_registrado} {diag.unit}
-                        </p>
-                        <p className="mt-0.5 text-xs text-slate-500 tabular-nums">
-                          {diag.limitLabel}
-                        </p>
-                      </td>
-                      <td className="max-w-xs px-3 py-3.5 text-xs font-medium text-slate-700">
-                        {diag.diagnosis}
-                      </td>
-                      <td
-                        title={alerta.timestamp}
-                        className="whitespace-nowrap px-3 py-3.5"
-                      >
-                        <p className="text-sm font-semibold text-slate-800">{ts.relative}</p>
-                        <p className="mt-0.5 text-xs text-slate-500 tabular-nums">
-                          {ts.exact}
-                        </p>
-                      </td>
-                      <td className="whitespace-nowrap px-3 py-3.5 text-right">
-                        {canResolveAlerts ? (
-                          <button
-                            type="button"
-                            onClick={() => openResolveSingleModal(alerta)}
-                            className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full bg-white px-3.5 py-1.5 text-xs font-semibold text-[#00753A] shadow-2xs transition-colors duration-200 hover:bg-[#00753A] hover:text-white"
-                          >
-                            <Check className="h-3.5 w-3.5" />
-                            Resolver
-                          </button>
-                        ) : (
-                          <span className="inline-flex rounded-full bg-[#F4F6F5] px-3 py-1 text-xs font-medium text-slate-500">
-                            Atención por encargado
-                          </span>
-                        )}
-                      </td>
-                    </tr>
+                      alerta={alerta}
+                      instalacion={instalacionesById.get(alerta.id_sistema)}
+                      cultivo={activeCultivoBySystem.get(alerta.id_sistema)}
+                      sensor={sensorsById.get(alerta.id_sensor)}
+                      variant="table"
+                      timestampRelative={ts.relative}
+                      timestampExact={ts.exact}
+                      canResolve={canResolveAlerts}
+                      onResolve={openResolveSingleModal}
+                    />
                   );
                 })
               )}
