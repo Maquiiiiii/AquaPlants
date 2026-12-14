@@ -2612,7 +2612,7 @@ export default function DashboardMonitor({
             <thead>
               <tr className="border-b border-[#F5E2E2] text-xs font-semibold tracking-wider text-[#8C3B36]/80 uppercase">
                 <th className="px-3 py-2.5">Severidad</th>
-                <th className="px-3 py-2.5">Instalación / Cultivo</th>
+                <th className="px-3 py-2.5">Cultivo / Instalación</th>
                 <th className="px-3 py-2.5">Sensor / Variable</th>
                 <th className="px-3 py-2.5">Valor / Umbral</th>
                 <th className="px-3 py-2.5">Diagnóstico</th>

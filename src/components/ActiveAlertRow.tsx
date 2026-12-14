@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Activity, AlertCircle, Check, ChevronDown, ChevronUp } from 'lucide-react';
+import { Activity, AlertCircle, Check, ChevronDown, ChevronUp, Sprout } from 'lucide-react';
 import {
   UNIDAD_POR_VARIABLE,
   type Alerta,
@@ -38,6 +38,57 @@ function computeDaysSinceSowing(fechaSiembra?: string): number | null {
   if (Number.isNaN(parsed)) return null;
   const diffDays = Math.floor((Date.now() - parsed) / 86_400_000);
   return diffDays >= 0 ? diffDays : null;
+}
+
+export function AlertCropInstallationBlock({
+  idSistema,
+  instalacion,
+  cultivo,
+  diasDesdeSiembra,
+}: {
+  idSistema: string;
+  instalacion?: Instalacion;
+  cultivo?: Cultivo;
+  diasDesdeSiembra: number | null;
+}) {
+  const instalacionText = instalacion
+    ? `${instalacion.nombre} · ${idSistema}`
+    : `Instalación no encontrada (${idSistema})`;
+
+  return (
+    <div className="space-y-1">
+      {cultivo ? (
+        <span className="inline-flex items-center gap-1.5 rounded-full bg-[#E3EFE8] px-2.5 py-0.5 text-sm font-semibold text-[#005A2B]">
+          <Sprout className="h-3.5 w-3.5 shrink-0" strokeWidth={2} />
+          {cultivo.nombre_planta}
+        </span>
+      ) : (
+        <span className="inline-flex items-center rounded-full bg-[#EBEEEC] px-2.5 py-0.5 text-xs font-medium text-[#4B5852]">
+          Sin cultivo vinculado
+        </span>
+      )}
+
+      <p className="text-xs font-medium text-[#3F4D46] tabular-nums">
+        {instalacionText}
+      </p>
+
+      {instalacion?.ubicacion_descifrada && (
+        <p
+          title={instalacion.ubicacion_descifrada}
+          className="max-w-[220px] truncate text-[11px] text-[#5E6D65]"
+        >
+          {instalacion.ubicacion_descifrada}
+        </p>
+      )}
+
+      {cultivo && (
+        <p className="text-xs text-[#5E6D65] tabular-nums">
+          {cultivo.estado}
+          {diasDesdeSiembra !== null ? ` · Día ${diasDesdeSiembra}` : ''}
+        </p>
+      )}
+    </div>
+  );
 }
 
 export default function ActiveAlertRow({
@@ -90,16 +141,6 @@ export default function ActiveAlertRow({
     isOrphanSensor && !diagnostic.posibleFallaSensor && diagnostic.direccion === 'indeterminado'
       ? 'Sensor no encontrado en catálogo; usando umbral registrado en la alerta.'
       : (diagnostic.posiblesCausas[0] ?? formatVariableLabel(alerta.mensaje));
-
-  const instalacionText = instalacion
-    ? `${instalacion.nombre} · ${alerta.id_sistema}`
-    : `Instalación no encontrada (${alerta.id_sistema})`;
-
-  const cultivoText = cultivo
-    ? `${cultivo.nombre_planta} · ${cultivo.estado}${
-        diasDesdeSiembra !== null ? ` · Día ${diasDesdeSiembra}` : ''
-      }`
-    : 'Sin cultivo vinculado';
 
   const severityBadgeClass =
     alerta.nivel === 'Crítica'
@@ -158,13 +199,13 @@ export default function ActiveAlertRow({
           </div>
         </div>
 
-        <div className="mt-3 space-y-1">
-          <p className="text-sm font-semibold text-slate-900 tabular-nums">
-            {instalacionText}
-          </p>
-          <p className="text-xs font-medium text-slate-600 tabular-nums">
-            {cultivoText}
-          </p>
+        <div className="mt-3 space-y-1.5">
+          <AlertCropInstallationBlock
+            idSistema={alerta.id_sistema}
+            instalacion={instalacion}
+            cultivo={cultivo}
+            diasDesdeSiembra={diasDesdeSiembra}
+          />
           <p className="text-xs text-slate-500 tabular-nums">
             <span className="font-semibold text-slate-700">{alerta.id_sensor}</span> ·{' '}
             {formatVariableLabel(alerta.tipo_variable)}
@@ -234,12 +275,12 @@ export default function ActiveAlertRow({
       </td>
 
       <td className="px-3 py-3.5">
-        <p className="text-sm font-semibold text-slate-900 tabular-nums">
-          {instalacionText}
-        </p>
-        <p className="mt-0.5 text-xs font-medium text-slate-600 tabular-nums">
-          {cultivoText}
-        </p>
+        <AlertCropInstallationBlock
+          idSistema={alerta.id_sistema}
+          instalacion={instalacion}
+          cultivo={cultivo}
+          diasDesdeSiembra={diasDesdeSiembra}
+        />
       </td>
 
       <td className="whitespace-nowrap px-3 py-3.5 text-slate-700">

@@ -11,7 +11,7 @@ import {
 import { diagnoseAlert } from '../utils/alertDiagnostics';
 import { MAX_GROUP_RESOLVE, type AlertGroupItem } from '../utils/alertGrouping';
 import { formatVariableLabel } from '../utils/formatters';
-import ActiveAlertRow from './ActiveAlertRow';
+import ActiveAlertRow, { AlertCropInstallationBlock } from './ActiveAlertRow';
 
 export interface AlertGroupProps {
   group: AlertGroupItem;
@@ -118,16 +118,6 @@ export default function AlertGroup({
     diasDesdeSiembra,
   });
 
-  const instalacionText = instalacion
-    ? `${instalacion.nombre} · ${group.id_sistema}`
-    : `Instalación no encontrada (${group.id_sistema})`;
-
-  const cultivoText = cultivo
-    ? `${cultivo.nombre_planta} · ${cultivo.estado}${
-        diasDesdeSiembra !== null ? ` · Día ${diasDesdeSiembra}` : ''
-      }`
-    : 'Sin cultivo vinculado';
-
   const thresholdLabel = sensor
     ? `Rango ${sensor.umbral_min}–${sensor.umbral_max}${unitLabel ? ` ${unitLabel}` : ''}`
     : formatUnit(peak.umbral_superado);
@@ -209,13 +199,13 @@ export default function AlertGroup({
           </div>
         </div>
 
-        <div className="mt-3 space-y-1">
-          <p className="text-sm font-semibold text-slate-900 tabular-nums">
-            {instalacionText}
-          </p>
-          <p className="text-xs font-medium text-slate-600 tabular-nums">
-            {cultivoText}
-          </p>
+        <div className="mt-3 space-y-1.5">
+          <AlertCropInstallationBlock
+            idSistema={group.id_sistema}
+            instalacion={instalacion}
+            cultivo={cultivo}
+            diasDesdeSiembra={diasDesdeSiembra}
+          />
           <p className="text-xs text-slate-500 tabular-nums">
             <span className="font-semibold text-slate-700">{group.id_sensor}</span> ·{' '}
             {formatVariableLabel(group.tipo_variable)}
@@ -309,12 +299,12 @@ export default function AlertGroup({
         </td>
 
         <td className="px-3 py-3.5">
-          <p className="text-sm font-semibold text-slate-900 tabular-nums">
-            {instalacionText}
-          </p>
-          <p className="mt-0.5 text-xs font-medium text-slate-600 tabular-nums">
-            {cultivoText}
-          </p>
+          <AlertCropInstallationBlock
+            idSistema={group.id_sistema}
+            instalacion={instalacion}
+            cultivo={cultivo}
+            diasDesdeSiembra={diasDesdeSiembra}
+          />
         </td>
 
         <td className="whitespace-nowrap px-3 py-3.5 text-slate-700">
