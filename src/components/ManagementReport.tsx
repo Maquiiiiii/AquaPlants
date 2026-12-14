@@ -143,7 +143,13 @@ export default function ManagementReport({
     const unsubSen = subscribeSensores(setSensores, setStreamError);
     const unsubMed = subscribeMediciones(null, setMediciones, setStreamError);
     const unsubAle = subscribeAlertas(null, setAlertas, setStreamError);
-    const unsubLog = subscribeAuditLogs(null, setAuditLogs, setStreamError);
+    const unsubLog =
+      profile?.rol === 'Administrador'
+        ? subscribeAuditLogs(null, setAuditLogs, setStreamError)
+        : (() => {
+            setAuditLogs([]);
+            return () => {};
+          })();
 
     return () => {
       unsubInst();
@@ -153,7 +159,7 @@ export default function ManagementReport({
       unsubAle();
       unsubLog();
     };
-  }, []);
+  }, [profile?.rol]);
 
   useEffect(() => {
     let cancelled = false;

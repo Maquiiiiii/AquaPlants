@@ -304,29 +304,10 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
 
-    // Bitácora de auditoría inmutable: solo lectura y creación autenticada, jamás update ni delete
+    // Bitácora de auditoría inmutable: lectura exclusiva de Administrador, escritura exclusiva desde backend
     match /audit_logs/{logId} {
-      allow read: if isAuthenticated();
-
-      allow create: if isAuthenticated()
-        && request.resource.data.keys().hasAll([
-          'uid',
-          'email',
-          'rol',
-          'accion',
-          'detalle',
-          'timestamp',
-          'hash_evento'
-        ])
-        && request.resource.data.uid == request.auth.uid
-        && request.resource.data.email is string
-        && request.resource.data.rol is string
-        && request.resource.data.accion is string
-        && request.resource.data.detalle is string
-        && request.resource.data.timestamp is string
-        && request.resource.data.hash_evento is string
-        && request.resource.data.hash_evento.size() == 64;
-
+      allow read: if isAdmin();
+      allow create: if false;
       allow update, delete: if false;
     }
 

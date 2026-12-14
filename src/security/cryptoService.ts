@@ -172,6 +172,33 @@ export async function verifyTelemetrySignatures(
   return response.results;
 }
 
+export async function postServerAuditEvent<TEntry>(
+  accion: string,
+  detalle: string,
+): Promise<TEntry> {
+  const response = await callCryptoApi<{ entry: TEntry }>('/api/audit/events', {
+    method: 'POST',
+    body: { accion, detalle },
+  });
+  return response.entry;
+}
+
+export async function verifyAuditLogSignatures(
+  logIds: string[],
+): Promise<Record<string, boolean>> {
+  if (logIds.length === 0) {
+    return {};
+  }
+  const response = await callCryptoApi<{ results: Record<string, boolean> }>(
+    '/api/audit/verify',
+    {
+      method: 'POST',
+      body: { logIds },
+    },
+  );
+  return response.results;
+}
+
 /**
  * Genera el digest hexadecimal en minúsculas usando SHA-256.
  */

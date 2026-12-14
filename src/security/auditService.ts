@@ -1,5 +1,4 @@
 import {
-  addDoc,
   collection,
   limit,
   onSnapshot,
@@ -8,7 +7,11 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import { auth, db } from '../firebase/config';
-import { generateSHA256Hash, sanitizeInput } from './cryptoService';
+import {
+  generateSHA256Hash,
+  postServerAuditEvent,
+  sanitizeInput,
+} from './cryptoService';
 import type { AuditAction, AuditLogEntry, UserRole } from '../types/auth';
 
 export interface LogAuditEventInput {
@@ -95,24 +98,21 @@ export async function logAuditEvent(
   }
 
   try {
-    const docRef = await addDoc(collection(db, AUDIT_COLLECTION), entry);
+    const persistedEntry = await postServerAuditEvent<AuditLogEntry>(cleanAccion, cleanDetalle);
     return {
       persistedToFirestore: true,
-      entry: {
-        ...entry,
-        id: docRef.id,
-      },
+      entry: persistedEntry,
     };
   } catch (error) {
     recordLocalAuditEvent({
       ...entry,
       id: `local-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
     });
-    const message = error instanceof Error ? error.message : 'Error al persistir en Firestore';
+    const message = error instanceof Error ? error.message : 'Error al persistir en servidor';
     return {
       persistedToFirestore: false,
       entry,
-      note: `Persistencia diferida a buffer local por restricción de Firestore: ${message}`,
+      note: `Persistencia diferida a buffer local: ${message}`,
     };
   }
 }

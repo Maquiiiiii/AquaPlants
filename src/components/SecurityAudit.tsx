@@ -17,7 +17,10 @@ import {
   subscribeAuditLogs,
   subscribeLocalAuditEvents,
 } from '../security/auditService';
-import { verifyTelemetrySignatures } from '../security/cryptoService';
+import {
+  verifyAuditLogSignatures,
+  verifyTelemetrySignatures,
+} from '../security/cryptoService';
 import { subscribeInstalaciones } from '../services/crudService';
 import { subscribeMediciones } from '../services/iotService';
 import type { AuditLogEntry, UserProfile } from '../types/auth';
@@ -49,6 +52,8 @@ const ACTION_LABELS: Record<string, string> = {
   REABRIR_ALERTA: 'Reapertura de alerta',
   CARGAR_DATOS_SEMILLA: 'Carga de datos iniciales',
   GENERAR_INFORME_GESTION: 'Emisión de informe',
+  ROTACION_CLAVE_MAESTRA: 'Rotación de clave maestra',
+  CAMBIO_ROL_USUARIO: 'Cambio de rol de usuario',
 };
 
 const MONTH_NAMES_ES = [
@@ -110,6 +115,7 @@ export default function SecurityAudit({ profile }: SecurityAuditProps) {
   const [mediciones, setMediciones] = useState<Medicion[]>([]);
   const [streamError, setStreamError] = useState<string | null>(null);
   const [integrityMap, setIntegrityMap] = useState<Record<string, boolean>>({});
+  const [auditIntegrityMap, setAuditIntegrityMap] = useState<Record<string, boolean>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const [actionFilter, setActionFilter] = useState<string>('ALL');
@@ -175,6 +181,34 @@ export default function SecurityAudit({ profile }: SecurityAuditProps) {
       cancelled = true;
     };
   }, [mediciones, profile?.rol]);
+
+  useEffect(() => {
+    let cancelled = false;
+    async function verifyAuditLogs() {
+      const ids = cloudLogs
+        .slice(0, 200)
+        .map((l) => l.id)
+        .filter((id): id is string => typeof id === 'string' && id.length > 0);
+      if (ids.length === 0 || profile?.rol !== 'Administrador') {
+        if (!cancelled) setAuditIntegrityMap({});
+        return;
+      }
+      try {
+        const verified = await verifyAuditLogSignatures(ids);
+        if (!cancelled) {
+          setAuditIntegrityMap(verified);
+        }
+      } catch {
+        if (!cancelled) {
+          setAuditIntegrityMap(Object.fromEntries(ids.map((id) => [id, false])));
+        }
+      }
+    }
+    void verifyAuditLogs();
+    return () => {
+      cancelled = true;
+    };
+  }, [cloudLogs, profile?.rol]);
 
   const verifiedCount = useMemo(
     () => mediciones.filter((m) => integrityMap[m.id] !== false).length,
@@ -533,7 +567,7 @@ export default function SecurityAudit({ profile }: SecurityAuditProps) {
                 <th className="px-5 py-3">Acción</th>
                 <th className="px-5 py-3">Usuario / Rol</th>
                 <th className="px-5 py-3">Detalle</th>
-                <th className="px-5 py-3 text-right">Firma SHA-256</th>
+                <th className="px-5 py-3 text-right">Firma HMAC-SHA-256</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -587,12 +621,25 @@ export default function SecurityAudit({ profile }: SecurityAuditProps) {
                       {formatAuditDetail(log.detalle)}
                     </td>
                     <td className="px-5 py-3 text-right">
-                      <span
-                        title={log.hash_evento}
-                        className="inline-block max-w-[7.5rem] truncate text-xs text-slate-500 tabular-nums"
-                      >
-                        {log.hash_evento}
-                      </span>
+                      <div className="inline-flex flex-col items-end gap-0.5">
+                        <span
+                          title={log.hash_evento}
+                          className="inline-block max-w-[7.5rem] truncate text-xs text-slate-500 tabular-nums"
+                        >
+                          {log.hash_evento}
+                        </span>
+                        {log.id && !localOnlyIds.has(log.id) && log.id in auditIntegrityMap && (
+                          <span
+                            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                              auditIntegrityMap[log.id]
+                                ? 'bg-[#E2EFE6] text-[#1B432C]'
+                                : 'bg-[#FDF7F7] text-[#9E2A2B]'
+                            }`}
+                          >
+                            {auditIntegrityMap[log.id] ? 'HMAC válido' : 'Alterado'}
+                          </span>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))
