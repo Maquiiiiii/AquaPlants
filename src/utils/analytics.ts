@@ -256,3 +256,102 @@ export function computeRootCauseDistribution(alertas: readonly Alerta[]): RootCa
   }
   return Array.from(counts.entries()).map(([causa, total]) => ({ causa, total }));
 }
+
+export type VpdStatus = 'riesgo_fungico' | 'optimo' | 'demanda_alta' | 'estres_hidrico';
+
+export interface VpdResult {
+  kpa: number;
+  status: VpdStatus;
+  label: string;
+}
+
+/**
+ * Calcula el Déficit de Presión de Vapor (VPD, kPa) mediante la ecuación de Tetens.
+ * Evalúa las bandas sobre el valor `kpa` redondeado a 2 decimales.
+ */
+export function calculateVpd(
+  tempC: number | null | undefined,
+  humidityPct: number | null | undefined,
+): VpdResult | null {
+  if (
+    tempC === null ||
+    tempC === undefined ||
+    humidityPct === null ||
+    humidityPct === undefined ||
+    !Number.isFinite(tempC) ||
+    !Number.isFinite(humidityPct) ||
+    humidityPct < 0 ||
+    humidityPct > 100 ||
+    tempC <= -237.3
+  ) {
+    return null;
+  }
+
+  const svpKpa = 0.61078 * Math.exp((17.27 * tempC) / (tempC + 237.3));
+  const rawVpd = svpKpa * (1 - humidityPct / 100);
+  if (!Number.isFinite(rawVpd)) {
+    return null;
+  }
+
+  const kpa = Number(Math.max(0, rawVpd).toFixed(2));
+
+  if (kpa < 0.4) {
+    return { kpa, status: 'riesgo_fungico', label: 'Riesgo fúngico' };
+  }
+  if (kpa <= 1.2) {
+    return { kpa, status: 'optimo', label: 'Óptimo' };
+  }
+  if (kpa <= 1.6) {
+    return { kpa, status: 'demanda_alta', label: 'Demanda alta' };
+  }
+  return { kpa, status: 'estres_hidrico', label: 'Estrés hídrico' };
+}
+
+export interface RootCauseMttrRow {
+  causaRaiz: string;
+  count: number;
+  avgMinutes: number;
+  medianMinutes: number;
+}
+
+/**
+ * Agrupa alertas resueltas con marcas temporales válidas por `causa_raiz` y calcula
+ * conteo, promedio y mediana de resolución (min), ordenado descendentemente por `avgMinutes`.
+ */
+export function calculateMttrByRootCause(alertas: readonly Alerta[]): RootCauseMttrRow[] {
+  const groups = new Map<string, number[]>();
+
+  for (const alerta of alertas) {
+    if (alerta.estado !== 'Resuelta' || !alerta.resuelta_en) continue;
+    const createdMs = Date.parse(alerta.timestamp);
+    const resolvedMs = Date.parse(alerta.resuelta_en);
+    if (Number.isNaN(createdMs) || Number.isNaN(resolvedMs) || resolvedMs < createdMs) {
+      continue;
+    }
+
+    const diffMin = (resolvedMs - createdMs) / 60_000;
+    const key = alerta.causa_raiz ?? 'Sin causa';
+    const list = groups.get(key);
+    if (list) {
+      list.push(diffMin);
+    } else {
+      groups.set(key, [diffMin]);
+    }
+  }
+
+  const rows: RootCauseMttrRow[] = [];
+  for (const [causaRaiz, durations] of groups.entries()) {
+    durations.sort((a, b) => a - b);
+    const count = durations.length;
+    const sum = durations.reduce((acc, val) => acc + val, 0);
+    const avgMinutes = Number((sum / count).toFixed(1));
+    const mid = Math.floor(count / 2);
+    const medianRaw =
+      count % 2 === 1 ? durations[mid] : (durations[mid - 1] + durations[mid]) / 2;
+    const medianMinutes = Number(medianRaw.toFixed(1));
+
+    rows.push({ causaRaiz, count, avgMinutes, medianMinutes });
+  }
+
+  return rows.sort((a, b) => b.avgMinutes - a.avgMinutes);
+}

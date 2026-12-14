@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  calculateMttrByRootCause,
   calculateMttrStats,
+  calculateVpd,
   validateCustomDateRange,
 } from './analytics.ts';
+import { buildCsvContent } from './csvExport.ts';
 import {
   DEFAULT_INACTIVITY_THRESHOLD_MS,
   inferConnectionStatus,
@@ -206,4 +209,120 @@ test('validateCustomDateRange rejects ranges exceeding 90 days', () => {
     () => validateCustomDateRange('2026-08-01', '2026-12-01'),
     /no puede superar los 90 días/,
   );
+});
+
+test('calculateVpd classifies all 4 agronomic bands and returns null on invalid inputs', () => {
+  // 1. Riesgo fúngico (< 0.4 kPa): 20 °C, 90% RH -> SVP ~2.338, VPD ~0.23 kPa
+  const fungal = calculateVpd(20, 90);
+  assert.ok(fungal !== null);
+  assert.equal(fungal.kpa, 0.23);
+  assert.equal(fungal.status, 'riesgo_fungico');
+
+  // 2. Óptimo (0.4..1.2 kPa): 22 °C, 65% RH -> SVP ~2.643, VPD ~0.93 kPa
+  const optimal = calculateVpd(22, 65);
+  assert.ok(optimal !== null);
+  assert.equal(optimal.kpa, 0.93);
+  assert.equal(optimal.status, 'optimo');
+
+  // 3. Demanda alta (> 1.2..1.6 kPa): 24 °C, 52% RH -> SVP ~2.983, VPD ~1.43 kPa
+  const highDemand = calculateVpd(24, 52);
+  assert.ok(highDemand !== null);
+  assert.equal(highDemand.kpa, 1.43);
+  assert.equal(highDemand.status, 'demanda_alta');
+
+  // 4. Estrés hídrico (> 1.6 kPa): 30 °C, 40% RH -> SVP ~4.243, VPD ~2.55 kPa
+  const stress = calculateVpd(30, 40);
+  assert.ok(stress !== null);
+  assert.equal(stress.kpa, 2.55);
+  assert.equal(stress.status, 'estres_hidrico');
+
+  // Inválidos
+  assert.equal(calculateVpd(null, 60), null);
+  assert.equal(calculateVpd(22, undefined), null);
+  assert.equal(calculateVpd(Number.NaN, 60), null);
+  assert.equal(calculateVpd(22, Number.POSITIVE_INFINITY), null);
+  assert.equal(calculateVpd(22, -1), null);
+  assert.equal(calculateVpd(22, 100.1), null);
+  assert.equal(calculateVpd(-237.3, 50), null);
+});
+
+test('calculateMttrByRootCause groups resolved alerts, ignores unresolved/negative durations, and sorts descending', () => {
+  const baseMs = Date.parse('2026-12-14T00:00:00.000Z');
+  const mkResolved = (
+    id: string,
+    causa_raiz: 'Fuga' | 'Obstrucción' | 'Falla eléctrica',
+    diffMin: number,
+  ) => ({
+    id,
+    id_sistema: 'AQP-101',
+    id_sensor: 'SEN-101',
+    tipo_variable: 'caudal',
+    valor_registrado: 1,
+    umbral_superado: 'Mínimo (2)',
+    mensaje: 'test',
+    nivel: 'Crítica' as const,
+    estado: 'Resuelta' as const,
+    causa_raiz,
+    timestamp: new Date(baseMs).toISOString(),
+    resuelta_en: new Date(baseMs + diffMin * 60_000).toISOString(),
+  });
+
+  const alerts = [
+    // Fuga: 10, 20, 90 -> avg 40.0, median 20.0
+    mkResolved('a-1', 'Fuga', 10),
+    mkResolved('a-2', 'Fuga', 20),
+    mkResolved('a-3', 'Fuga', 90),
+    // Falla eléctrica: 50, 70 -> avg 60.0, median 60.0
+    mkResolved('a-4', 'Falla eléctrica', 50),
+    mkResolved('a-5', 'Falla eléctrica', 70),
+    // Duración negativa descartada
+    mkResolved('a-neg', 'Obstrucción', -15),
+    // Alerta activa ignorada
+    {
+      ...mkResolved('a-act', 'Obstrucción', 120),
+      estado: 'Activa' as const,
+      resuelta_en: undefined,
+    },
+  ];
+
+  const grouped = calculateMttrByRootCause(alerts);
+  assert.equal(grouped.length, 2);
+  assert.deepEqual(grouped[0], {
+    causaRaiz: 'Falla eléctrica',
+    count: 2,
+    avgMinutes: 60,
+    medianMinutes: 60,
+  });
+  assert.deepEqual(grouped[1], {
+    causaRaiz: 'Fuga',
+    count: 3,
+    avgMinutes: 40,
+    medianMinutes: 20,
+  });
+});
+
+test('buildCsvContent emits UTF-8 BOM, RFC 4180 escaping, accents, and safe CSV injection neutralization', () => {
+  const csv = buildCsvContent(
+    ['Instalación', 'Observación', 'Temperatura (°C)', 'Fórmula'],
+    [
+      [
+        'Invernadero "Norte", Sector 1',
+        'Riego óptimo\ncon tildes áéíóú',
+        -5.25,
+        '=CMD("calc")',
+      ],
+      ['AQP-02', '+SUM(A1:A2)', 22.5, '-1+1'],
+      ['AQP-03', '@HYPERLINK("http://x")', null, undefined],
+    ],
+  );
+
+  assert.ok(csv.startsWith('\uFEFF'));
+  const expected = [
+    'Instalación,Observación,Temperatura (°C),Fórmula',
+    '"Invernadero ""Norte"", Sector 1","Riego óptimo\ncon tildes áéíóú",-5.25,"\'=CMD(""calc"")"',
+    'AQP-02,\'+SUM(A1:A2),22.5,\'-1+1',
+    'AQP-03,"\'@HYPERLINK(""http://x"")",,',
+  ].join('\r\n');
+
+  assert.equal(csv, `\uFEFF${expected}`);
 });
