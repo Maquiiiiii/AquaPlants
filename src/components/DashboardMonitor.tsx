@@ -113,8 +113,12 @@ interface MultiSensorReadingMeta {
   id_sensor: string;
   id_sistema: string;
   instalacionNombre: string;
+  cultivoNombre: string | null;
+  estadoConexion: Medicion['estado_conexion'];
   valor: number;
+  deltaPrev: number | null;
   unidad: string;
+  rangeLabel: string | null;
   alerta: boolean;
   severity: ChartPointSeverity;
   deviationLabel: string;
@@ -128,10 +132,14 @@ interface ChartPoint {
   fullDateTime: string;
   timestamp: string;
   valor: number | null;
+  deltaPrev?: number | null;
   id_sistema: string;
   instalacionNombre: string;
+  cultivoNombre?: string | null;
+  estadoConexion?: Medicion['estado_conexion'];
   id_sensor: string;
   unidad: string;
+  rangeLabel?: string | null;
   alerta: boolean;
   severity: ChartPointSeverity;
   deviationLabel: string;
@@ -144,6 +152,30 @@ interface ChartPoint {
     | null
     | undefined
     | Record<string, MultiSensorReadingMeta>;
+}
+
+function computeAdaptiveGapThresholdMs(timestampsMs: readonly number[]): number {
+  if (timestampsMs.length < 2) return DEFAULT_INACTIVITY_THRESHOLD_MS;
+  const intervals: number[] = [];
+  for (let i = 1; i < timestampsMs.length; i += 1) {
+    const diff = timestampsMs[i] - timestampsMs[i - 1];
+    if (diff > 0) intervals.push(diff);
+  }
+  if (intervals.length === 0) return DEFAULT_INACTIVITY_THRESHOLD_MS;
+  intervals.sort((a, b) => a - b);
+  const mid = Math.floor(intervals.length / 2);
+  const medianIntervalMs =
+    intervals.length % 2 === 1
+      ? intervals[mid]
+      : (intervals[mid - 1] + intervals[mid]) / 2;
+  return Math.max(DEFAULT_INACTIVITY_THRESHOLD_MS, medianIntervalMs * 2.5);
+}
+
+function formatSignedDelta(delta: number | null | undefined): string | null {
+  if (typeof delta !== 'number' || !Number.isFinite(delta)) return null;
+  const rounded = Number(delta.toFixed(2));
+  if (rounded === 0) return '0';
+  return rounded > 0 ? `+${rounded}` : `${rounded}`;
 }
 
 function evaluateReadingSeverity(
@@ -310,12 +342,42 @@ function getSeverityBadge(severity: ChartPointSeverity): {
   label: string;
 } {
   if (severity === 'critica') {
-    return { style: 'bg-[#FAD5CE] text-[#5C1D16]', label: 'Crítica' };
+    return { style: 'bg-[#FAD5CE] text-[#5C1D16]', label: 'Fuera de rango' };
   }
   if (severity === 'advertencia') {
-    return { style: 'bg-[#F3E5D8] text-[#5C3419]', label: 'Advertencia' };
+    return { style: 'bg-[#F3E5D8] text-[#5C3419]', label: 'Fuera de rango' };
   }
   return { style: 'bg-[#E2EFE6] text-[#1B432C]', label: 'Óptimo' };
+}
+
+function ConnectionBadge({ status }: { status?: Medicion['estado_conexion'] }) {
+  if (!status) return null;
+  const isOffline = status === 'Sincronizado Offline';
+  return (
+    <span
+      className={`inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+        isOffline ? 'bg-[#F3E5D8] text-[#5C3419]' : 'bg-[#E2EFE6] text-[#1B432C]'
+      }`}
+    >
+      {status}
+    </span>
+  );
+}
+
+function CropMiniPill({ nombre }: { nombre: string | null | undefined }) {
+  if (nombre) {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-full bg-[#E3EFE8] px-2 py-0.5 text-[10px] font-semibold text-[#005A2B]">
+        <Sprout className="h-2.5 w-2.5 shrink-0" strokeWidth={2} />
+        {nombre}
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center rounded-full bg-[#EBEEEC] px-2 py-0.5 text-[10px] font-medium text-[#4B5852]">
+      Sin cultivo vinculado
+    </span>
+  );
 }
 
 function TelemetryTooltip({ active, payload }: CustomTooltipProps) {
@@ -330,41 +392,56 @@ function TelemetryTooltip({ active, payload }: CustomTooltipProps) {
 
     return (
       <div className="max-w-xs rounded-2xl bg-white/95 px-4 py-3 shadow-lg backdrop-blur-xs">
-        <p className="text-[11px] font-medium text-slate-500 tabular-nums">
-          {point.fullDateTime}
-        </p>
+        <div className="flex items-center justify-between gap-2">
+          <p className="text-[11px] font-medium text-slate-500 tabular-nums">
+            {point.fullDateTime}
+          </p>
+          <ConnectionBadge status={entries[0].estadoConexion} />
+        </div>
         <div className="mt-2 space-y-2.5">
           {entries.map((entry) => {
             const badge = getSeverityBadge(entry.severity);
+            const deltaText = formatSignedDelta(entry.deltaPrev);
             return (
               <div key={entry.id_sensor} className="border-t border-slate-100 pt-2 first:border-t-0 first:pt-0">
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-1.5">
                   <span
                     className="h-2.5 w-2.5 shrink-0 rounded-full"
                     style={{ backgroundColor: entry.color }}
                     aria-hidden="true"
                   />
-                  <p className="truncate text-xs font-semibold text-slate-700">
+                  <CropMiniPill nombre={entry.cultivoNombre} />
+                  <p className="truncate text-[11px] font-semibold text-slate-700">
                     {entry.instalacionNombre} ·{' '}
                     <span className="tabular-nums">{entry.id_sensor}</span>
                   </p>
                 </div>
-                <div className="mt-1 flex flex-wrap items-baseline justify-between gap-2 pl-4.5">
-                  <p className="text-sm font-bold text-slate-900 tabular-nums">
-                    {entry.valor}{' '}
-                    <span className="text-[11px] font-semibold text-slate-500">
-                      {formatUnit(entry.unidad)}
-                    </span>
-                  </p>
+                <div className="mt-1 flex flex-wrap items-baseline justify-between gap-2 pl-4">
+                  <div className="flex items-baseline gap-1.5">
+                    <p className="text-sm font-bold text-slate-900 tabular-nums">
+                      {entry.valor}{' '}
+                      <span className="text-[11px] font-semibold text-slate-500">
+                        {formatUnit(entry.unidad)}
+                      </span>
+                    </p>
+                    {deltaText !== null && (
+                      <span className="text-[11px] font-semibold text-slate-500 tabular-nums">
+                        ({deltaText})
+                      </span>
+                    )}
+                  </div>
                   <span
                     className={`inline-flex rounded-full px-2 py-0.5 text-[10px] font-semibold ${badge.style}`}
                   >
                     {badge.label}
                   </span>
                 </div>
-                <p className="mt-0.5 pl-4.5 text-[11px] font-medium text-slate-600 tabular-nums">
-                  {entry.deviationLabel}
-                </p>
+                <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 pl-4 text-[11px] text-slate-500 tabular-nums">
+                  {entry.rangeLabel && <span>{entry.rangeLabel}</span>}
+                  {entry.severity !== 'optimo' && (
+                    <span className="font-medium text-slate-700">{entry.deviationLabel}</span>
+                  )}
+                </div>
               </div>
             );
           })}
@@ -376,28 +453,49 @@ function TelemetryTooltip({ active, payload }: CustomTooltipProps) {
   if (point.valor === null) return null;
 
   const badge = getSeverityBadge(point.severity);
+  const deltaText = formatSignedDelta(point.deltaPrev);
 
   return (
-    <div className="rounded-2xl bg-white/95 px-4 py-3 shadow-lg backdrop-blur-xs">
-      <p className="text-[11px] font-medium text-slate-500 tabular-nums">
-        {point.fullDateTime}
-      </p>
-      <p className="mt-0.5 text-xs font-semibold text-slate-700">
-        {point.instalacionNombre} · <span className="tabular-nums">{point.id_sensor}</span>
-      </p>
-      <p className="mt-1.5 text-lg font-bold text-slate-900 tabular-nums">
-        {point.valor}{' '}
-        <span className="text-xs font-semibold text-slate-500">
-          {formatUnit(point.unidad)}
-        </span>
-      </p>
-      <div className="mt-2 flex flex-wrap items-center gap-2">
+    <div className="max-w-xs rounded-2xl bg-white/95 px-4 py-3 shadow-lg backdrop-blur-xs">
+      <div className="flex items-center justify-between gap-3">
+        <p className="text-[11px] font-medium text-slate-500 tabular-nums">
+          {point.fullDateTime}
+        </p>
+        <ConnectionBadge status={point.estadoConexion} />
+      </div>
+      <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+        <CropMiniPill nombre={point.cultivoNombre} />
+        <p className="text-xs font-semibold text-slate-700">
+          {point.instalacionNombre} · <span className="tabular-nums">{point.id_sensor}</span>
+        </p>
+      </div>
+      <div className="mt-1.5 flex items-baseline gap-2">
+        <p className="text-lg font-bold text-slate-900 tabular-nums">
+          {point.valor}{' '}
+          <span className="text-xs font-semibold text-slate-500">
+            {formatUnit(point.unidad)}
+          </span>
+        </p>
+        {deltaText !== null && (
+          <span className="rounded-full bg-[#F4F6F5] px-2 py-0.5 text-[11px] font-semibold text-slate-600 tabular-nums">
+            {deltaText}
+          </span>
+        )}
+      </div>
+      <div className="mt-2 flex flex-wrap items-center gap-1.5">
         <span className={`inline-flex rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${badge.style}`}>
           {badge.label}
         </span>
-        <span className="text-[11px] font-medium text-slate-600 tabular-nums">
-          {point.deviationLabel}
-        </span>
+        {point.rangeLabel && (
+          <span className="text-[11px] font-medium text-slate-500 tabular-nums">
+            {point.rangeLabel}
+          </span>
+        )}
+        {point.severity !== 'optimo' && (
+          <span className="text-[11px] font-medium text-slate-700 tabular-nums">
+            · {point.deviationLabel}
+          </span>
+        )}
       </div>
     </div>
   );
@@ -1007,7 +1105,7 @@ export default function DashboardMonitor({
     chartSensorsForVariable,
   ]);
 
-  // Serie temporal ordenada con cortes por inactividad (> 5 min) en serie única o pivoteo por timestampMs en modo ALL
+  // Serie temporal ordenada con cortes por inactividad adaptativos (mediana * 2.5, mín. 5 min) en serie única o pivoteo por timestampMs en modo ALL
   const { chartData, chartStats, realChartPointsCount, chartSpanMs } = useMemo(() => {
     const instNameMap = new Map(instalaciones.map((i) => [i.id_sistema, i.nombre]));
     const sorted = [...chartMediciones]
@@ -1025,13 +1123,14 @@ export default function DashboardMonitor({
     }
 
     const spanMs = sorted[sorted.length - 1].tsMs - sorted[0].tsMs;
+    const prevValueBySensor = new Map<string, number>();
 
     if (isMultiSensorMode) {
       const seriesMap = new Map(
         chartSensorSeries.map((item) => [item.sensor.id_sensor, item]),
       );
 
-      // Identifica lecturas aisladas por sensor (brecha > 5 min antes y después)
+      // Identifica lecturas aisladas por sensor usando umbral adaptativo propio
       const readingsBySensor = new Map<string, number[]>();
       for (const item of sorted) {
         const arr = readingsBySensor.get(item.m.id_sensor) ?? [];
@@ -1040,13 +1139,14 @@ export default function DashboardMonitor({
       }
       const isolatedSet = new Set<string>();
       for (const [sensorId, timestamps] of readingsBySensor.entries()) {
+        const sensorGapThresholdMs = computeAdaptiveGapThresholdMs(timestamps);
         for (let i = 0; i < timestamps.length; i += 1) {
           const prevGap =
             i === 0 ||
-            timestamps[i] - timestamps[i - 1] > DEFAULT_INACTIVITY_THRESHOLD_MS;
+            timestamps[i] - timestamps[i - 1] > sensorGapThresholdMs;
           const nextGap =
             i === timestamps.length - 1 ||
-            timestamps[i + 1] - timestamps[i] > DEFAULT_INACTIVITY_THRESHOLD_MS;
+            timestamps[i + 1] - timestamps[i] > sensorGapThresholdMs;
           if (prevGap && nextGap) {
             isolatedSet.add(`${sensorId}::${timestamps[i]}`);
           }
@@ -1124,10 +1224,24 @@ export default function DashboardMonitor({
           if (m.valor < minVal) minVal = m.valor;
           if (m.valor > maxVal) maxVal = m.valor;
 
+          const prevVal = prevValueBySensor.get(m.id_sensor);
+          const deltaPrev =
+            typeof prevVal === 'number'
+              ? Number((m.valor - prevVal).toFixed(2))
+              : null;
+          prevValueBySensor.set(m.id_sensor, m.valor);
+
           const instName = instNameMap.get(m.id_sistema);
           const instalacionLabel = instName
             ? `${m.id_sistema} · ${instName}`
             : m.id_sistema;
+          const cultivoNombre =
+            activeCultivoBySystem.get(m.id_sistema)?.nombre_planta ?? null;
+          const unitLabel = formatUnit(m.unidad);
+          const rangeLabel =
+            sensorThresholds && sensorThresholds.umbralMin < sensorThresholds.umbralMax
+              ? `Rango ${sensorThresholds.umbralMin}–${sensorThresholds.umbralMax}${unitLabel ? ` ${unitLabel}` : ''}`
+              : null;
 
           point[`series_${m.id_sensor}`] = m.valor;
           if (point.sensorMeta) {
@@ -1135,8 +1249,12 @@ export default function DashboardMonitor({
               id_sensor: m.id_sensor,
               id_sistema: m.id_sistema,
               instalacionNombre: instalacionLabel,
+              cultivoNombre,
+              estadoConexion: m.estado_conexion,
               valor: m.valor,
+              deltaPrev,
               unidad: m.unidad,
+              rangeLabel,
               alerta: m.alerta,
               severity: evalResult.severity,
               deviationLabel: evalResult.deviationLabel,
@@ -1170,6 +1288,12 @@ export default function DashboardMonitor({
       };
     }
 
+    const gapThresholdMs = computeAdaptiveGapThresholdMs(sorted.map((item) => item.tsMs));
+    const singleRangeLabel =
+      referenceThresholds && referenceThresholds.umbralMin < referenceThresholds.umbralMax
+        ? `Rango ${referenceThresholds.umbralMin}–${referenceThresholds.umbralMax}${formatUnit(referenceThresholds.unidad) ? ` ${formatUnit(referenceThresholds.unidad)}` : ''}`
+        : null;
+
     const points: ChartPoint[] = [];
 
     let sum = 0;
@@ -1182,7 +1306,7 @@ export default function DashboardMonitor({
       const { m, tsMs } = sorted[i];
       if (i > 0) {
         const prevMs = sorted[i - 1].tsMs;
-        if (tsMs - prevMs > DEFAULT_INACTIVITY_THRESHOLD_MS) {
+        if (tsMs - prevMs > gapThresholdMs) {
           points.push({
             timestampMs: prevMs + 1,
             hora: '',
@@ -1227,17 +1351,30 @@ export default function DashboardMonitor({
       if (m.valor < minVal) minVal = m.valor;
       if (m.valor > maxVal) maxVal = m.valor;
 
+      const prevVal = prevValueBySensor.get(m.id_sensor);
+      const deltaPrev =
+        typeof prevVal === 'number'
+          ? Number((m.valor - prevVal).toFixed(2))
+          : null;
+      prevValueBySensor.set(m.id_sensor, m.valor);
+
       const instName = instNameMap.get(m.id_sistema);
+      const cultivoNombre =
+        activeCultivoBySystem.get(m.id_sistema)?.nombre_planta ?? null;
       points.push({
         timestampMs: tsMs,
         hora,
         fullDateTime,
         timestamp: m.timestamp,
         valor: m.valor,
+        deltaPrev,
         id_sistema: m.id_sistema,
         instalacionNombre: instName ? `${m.id_sistema} · ${instName}` : m.id_sistema,
+        cultivoNombre,
+        estadoConexion: m.estado_conexion,
         id_sensor: m.id_sensor,
         unidad: m.unidad,
+        rangeLabel: singleRangeLabel,
         alerta: m.alerta,
         severity: evalResult.severity,
         deviationLabel: evalResult.deviationLabel,
@@ -1276,6 +1413,7 @@ export default function DashboardMonitor({
   }, [
     chartMediciones,
     instalaciones,
+    activeCultivoBySystem,
     referenceThresholds,
     isMultiSensorMode,
     chartSensorSeries,
@@ -2578,8 +2716,8 @@ export default function DashboardMonitor({
           </div>
         </div>
 
-        {/* Vista móvil y tablet (360px - 768px): tarjetas apiladas */}
-        <div className="space-y-3 lg:hidden">
+        {/* Vista móvil y tablet (< 1280px, incluye 1024px con sidebar): tarjetas apiladas */}
+        <div className="space-y-3 xl:hidden">
           {groupedActiveAlerts.length === 0 ? (
             <div className="rounded-2xl bg-white/80 px-4 py-8 text-center text-sm text-slate-600">
               <span className="inline-flex items-center gap-1.5 font-medium text-[#00753A]">
@@ -2606,15 +2744,13 @@ export default function DashboardMonitor({
           )}
         </div>
 
-        {/* Vista desktop (>= 1024px): tabla enriquecida */}
-        <div className="hidden overflow-x-auto lg:block">
-          <table className="w-full border-collapse text-left text-sm">
+        {/* Vista desktop (>= 1280px): tabla compacta de 5 columnas */}
+        <div className="hidden overflow-x-auto xl:block">
+          <table className="w-full table-auto border-collapse text-left text-sm">
             <thead>
               <tr className="border-b border-[#F5E2E2] text-xs font-semibold tracking-wider text-[#8C3B36]/80 uppercase">
-                <th className="px-3 py-2.5">Severidad</th>
                 <th className="px-3 py-2.5">Cultivo / Instalación</th>
-                <th className="px-3 py-2.5">Sensor / Variable</th>
-                <th className="px-3 py-2.5">Valor / Umbral</th>
+                <th className="px-3 py-2.5">Lectura / Sensor</th>
                 <th className="px-3 py-2.5">Diagnóstico</th>
                 <th className="px-3 py-2.5">Fecha / Hora</th>
                 <th className="px-3 py-2.5 text-right">Acción</th>
@@ -2623,7 +2759,7 @@ export default function DashboardMonitor({
             <tbody className="divide-y divide-[#F5E2E2]">
               {groupedActiveAlerts.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="px-3 py-8 text-center text-sm text-slate-600">
+                  <td colSpan={5} className="px-3 py-8 text-center text-sm text-slate-600">
                     <span className="inline-flex items-center gap-1.5 font-medium text-[#00753A]">
                       <CheckCircle2 className="h-4 w-4" />
                       No hay alertas activas pendientes de atención.
