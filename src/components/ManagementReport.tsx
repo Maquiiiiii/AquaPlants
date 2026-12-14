@@ -30,7 +30,6 @@ import {
 } from '../services/iotService';
 import type { AuditLogEntry, UserProfile } from '../types/auth';
 import {
-  TIPOS_VARIABLE,
   UNIDAD_POR_VARIABLE,
   type Alerta,
   type Cultivo,
@@ -61,6 +60,7 @@ import {
   computeDataReliability,
   computeHistoricalVpdSummary,
   computePeriodDeltas,
+  computeRobustVariableStats,
   getPreviousPeriodBounds,
 } from '../utils/reportAnalytics';
 import CustomSelect from './CustomSelect';
@@ -70,16 +70,6 @@ interface ManagementReportProps {
   profile: UserProfile | null;
   userUid: string;
   userEmail: string;
-}
-
-interface VariableStats {
-  variable: TipoVariable;
-  unidad: string;
-  total: number;
-  min: string;
-  max: string;
-  promedio: string;
-  fueraUmbral: number;
 }
 
 const ACTION_LABELS: Record<string, string> = {
@@ -459,37 +449,10 @@ export default function ManagementReport({
     };
   }, [filteredMediciones, profile?.rol]);
 
-  const variableStats = useMemo<VariableStats[]>(() => {
-    return TIPOS_VARIABLE.map((tv) => {
-      const items = filteredMediciones.filter((m) => m.tipo_variable === tv);
-      if (items.length === 0) {
-        return {
-          variable: tv,
-          unidad: formatUnit(UNIDAD_POR_VARIABLE[tv]),
-          total: 0,
-          min: '—',
-          max: '—',
-          promedio: '—',
-          fueraUmbral: 0,
-        };
-      }
-      const values = items.map((m) => m.valor);
-      const min = Math.min(...values);
-      const max = Math.max(...values);
-      const avg = values.reduce((acc, v) => acc + v, 0) / values.length;
-      const fueraUmbral = items.filter((m) => m.alerta).length;
-
-      return {
-        variable: tv,
-        unidad: formatUnit(UNIDAD_POR_VARIABLE[tv]),
-        total: items.length,
-        min: min.toFixed(2),
-        max: max.toFixed(2),
-        promedio: avg.toFixed(2),
-        fueraUmbral,
-      };
-    });
-  }, [filteredMediciones]);
+  const variableStats = useMemo(
+    () => computeRobustVariableStats(filteredMediciones, filteredSensores),
+    [filteredMediciones, filteredSensores],
+  );
 
   const alertSummary = useMemo(() => {
     const total = filteredAlertas.length;
@@ -865,37 +828,62 @@ export default function ManagementReport({
               <tr className="bg-slate-50/70 text-[11px] font-semibold tracking-wider text-slate-400 uppercase">
                 <th className="px-4 py-3">Variable</th>
                 <th className="px-4 py-3">Unidad</th>
-                <th className="px-4 py-3 text-right">Lecturas</th>
-                <th className="px-4 py-3 text-right">Mínimo</th>
-                <th className="px-4 py-3 text-right">Máximo</th>
-                <th className="px-4 py-3 text-right">Promedio</th>
-                <th className="px-4 py-3 text-right">Fuera de rango</th>
+                <th className="px-4 py-3 text-right">Lecturas válidas</th>
+                <th className="px-4 py-3 text-right">Mín / Máx</th>
+                <th className="px-4 py-3 text-right">Mediana (p50) / Ref.</th>
+                <th className="px-4 py-3 text-right">% En rango (SLA)</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {variableStats.map((row) => (
-                <tr key={row.variable} className="hover:bg-slate-50/70">
-                  <td className="px-4 py-3 font-medium text-slate-900">
-                    {formatVariableLabel(row.variable)}
-                  </td>
-                  <td className="px-4 py-3 text-slate-600">{row.unidad}</td>
-                  <td className="px-4 py-3 text-right text-slate-700 tabular-nums">{row.total}</td>
-                  <td className="px-4 py-3 text-right text-slate-700 tabular-nums">{row.min}</td>
-                  <td className="px-4 py-3 text-right text-slate-700 tabular-nums">{row.max}</td>
-                  <td className="px-4 py-3 text-right font-semibold text-slate-900 tabular-nums">
-                    {row.promedio}
-                  </td>
-                  <td className="px-4 py-3 text-right tabular-nums">
-                    {row.fueraUmbral > 0 ? (
-                      <span className="inline-flex rounded-full bg-[#F3E5D8] px-2.5 py-0.5 text-xs font-semibold text-[#5C3419]">
-                        {row.fueraUmbral}
+              {variableStats.map((row) => {
+                const unitText = formatUnit(row.unidad || UNIDAD_POR_VARIABLE[row.tipo_variable]);
+                const slaBadgeClass =
+                  row.porcentajeEnRango === null
+                    ? 'bg-[#F4F6F5] text-slate-500'
+                    : row.porcentajeEnRango >= 90
+                      ? 'bg-[#E2EFE6] text-[#1B432C]'
+                      : row.porcentajeEnRango >= 70
+                        ? 'bg-[#F3E5D8] text-[#5C3419]'
+                        : 'bg-[#FAD5CE] text-[#5C1D16]';
+
+                return (
+                  <tr key={row.tipo_variable} className="hover:bg-slate-50/70">
+                    <td className="px-4 py-3 font-medium text-slate-900">
+                      {formatVariableLabel(row.tipo_variable)}
+                    </td>
+                    <td className="px-4 py-3 text-slate-600">{unitText}</td>
+                    <td className="px-4 py-3 text-right text-slate-700 tabular-nums">
+                      <span className="font-semibold text-slate-900">{row.lecturasValidas}</span>
+                      {row.posiblesFallasSensor > 0 && (
+                        <p className="mt-0.5 text-[11px] font-medium text-[#9E2A2B]">
+                          +{row.posiblesFallasSensor}{' '}
+                          {row.posiblesFallasSensor === 1 ? 'falla excluida' : 'fallas excluidas'}
+                        </p>
+                      )}
+                    </td>
+                    <td className="px-4 py-3 text-right text-slate-700 tabular-nums">
+                      {row.min !== null && row.max !== null ? `${row.min} – ${row.max}` : '—'}
+                    </td>
+                    <td className="px-4 py-3 text-right tabular-nums">
+                      <span className="font-semibold text-slate-900">
+                        {row.p50 !== null ? row.p50 : '—'}
                       </span>
-                    ) : (
-                      <span className="text-slate-400">0</span>
-                    )}
-                  </td>
-                </tr>
-              ))}
+                      {row.promedio !== null && row.p95 !== null && (
+                        <p className="mt-0.5 text-[11px] text-slate-500">
+                          Prom: {row.promedio} · p95: {row.p95}
+                        </p>
+                      )}
+                    </td>
+                    <td className="px-4 py-3 text-right tabular-nums">
+                      <span
+                        className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-semibold ${slaBadgeClass}`}
+                      >
+                        {row.porcentajeEnRango !== null ? `${row.porcentajeEnRango}%` : '—'}
+                      </span>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -1107,13 +1095,20 @@ export default function ManagementReport({
               <YAxis domain={[0, 100]} unit="%" tick={{ fontSize: 11, fill: '#475569' }} />
               <Tooltip />
               <Legend wrapperStyle={{ fontSize: 11 }} />
-              <Bar dataKey="dentro" stackId="tir" name="% Dentro de rango" fill="#00753A" />
+              <Bar
+                dataKey="dentro"
+                stackId="tir"
+                name="% Dentro de rango"
+                fill="#00753A"
+                isAnimationActive={false}
+              />
               <Bar
                 dataKey="fuera"
                 stackId="tir"
                 name="% Fuera de rango"
                 fill="#9E2A2B"
                 radius={[6, 6, 0, 0]}
+                isAnimationActive={false}
               />
             </BarChart>
           </ResponsiveContainer>
@@ -1168,7 +1163,13 @@ export default function ManagementReport({
               <XAxis dataKey="causa" tick={{ fontSize: 11, fill: '#475569' }} />
               <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: '#475569' }} />
               <Tooltip />
-              <Bar dataKey="total" name="Alertas resueltas" fill="#1B432C" radius={[8, 8, 0, 0]} />
+              <Bar
+                dataKey="total"
+                name="Alertas resueltas"
+                fill="#1B432C"
+                radius={[8, 8, 0, 0]}
+                isAnimationActive={false}
+              />
             </BarChart>
           </ResponsiveContainer>
         </div>
