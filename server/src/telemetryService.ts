@@ -1,4 +1,5 @@
 import { getAdminFirestore } from './authMiddleware.js';
+import { validateTelemetryDomain } from './domainValidation.js';
 import {
   computeTelemetryHmac,
   verifyTelemetryHmac,
@@ -126,6 +127,13 @@ export async function ingestTelemetryBatch(
         : new Date().toISOString();
     const estadoConexion: EstadoMedicion =
       item.estado_conexion === 'Sincronizado Offline' ? 'Sincronizado Offline' : 'En línea';
+
+    validateTelemetryDomain({
+      tipo_variable: sensor.tipo_variable,
+      unidad: sensor.unidad,
+      valor: item.valor,
+      timestamp,
+    });
 
     const evaluacion = evaluarUmbralSensor(sensor, item.valor);
     const alertaActiva = evaluacion !== null;
