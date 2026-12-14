@@ -1,0 +1,103 @@
+name: AquaPlants CI/CD
+
+on:
+  push:
+    branches:
+      - main
+      - 'feat/*'
+      - 'fix/*'
+  pull_request:
+    branches:
+      - main
+      - 'feat/*'
+      - 'fix/*'
+
+jobs:
+  server-tests:
+    name: Backend TypeScript Build & Unit Tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: server/package-lock.json
+
+      - name: Install server dependencies
+        run: npm ci
+
+      - name: Compile TypeScript
+        run: npm run build
+
+      - name: Run server unit tests (37 tests)
+        run: npm test
+
+  frontend-quality:
+    name: Frontend Lint, Unit Tests, Build & Secret Scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: package-lock.json
+
+      - name: Install root dependencies
+        run: npm ci
+
+      - name: Run linter (oxlint)
+        run: npm run lint
+
+      - name: Run Phase 3 analytics & traceability tests
+        run: node --test --experimental-strip-types src/utils/phase3AnalyticsAndTraceability.test.ts
+
+      - name: Run performance benchmark (< 50 ms analytics check)
+        run: npm run benchmark
+
+      - name: Build production bundle
+        run: npm run build
+
+      - name: Verify no backend or crypto secrets leaked into dist/
+        run: |
+          if grep -rnE "VITE_CRYPTO_SECRET_KEY|TELEMETRY_HMAC_SECRET|AUDIT_HMAC_SECRET" dist/; then
+            echo "ERROR: Sensitive secret identifier found in dist/!"
+            exit 1
+          fi
+          echo "OK: No sensitive secret identifiers found in dist/."
+
+  firestore-rules-test:
+    name: Firestore Rules Tests (Firebase Emulator Suite)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: package-lock.json
+
+      - name: Setup Java 21 for Firestore Emulator
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Install root dependencies
+        run: npm ci
+
+      - name: Run Firestore Security Rules suite against Emulator
+        run: npx --yes firebase-tools emulators:exec --only firestore "node --test tests/firestore.rules.test.mjs"
