@@ -490,7 +490,7 @@ export default function AuthScreen() {
           {!isConfigured && configError && (
             <section
               aria-live="polite"
-              className="mb-4 rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900"
+              className="mb-4 rounded-lg bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900"
             >
               <p className="font-semibold">Configuración de entorno pendiente</p>
               <p role="alert" className="mt-0.5">
@@ -504,13 +504,13 @@ export default function AuthScreen() {
               {authError && (
                 <p
                   role="alert"
-                  className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700"
+                  className="rounded-lg bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700"
                 >
                   {authError}
                 </p>
               )}
               {uiMessage && (
-                <p className="rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-emerald-800">
+                <p className="rounded-lg bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-emerald-800">
                   {uiMessage}
                 </p>
               )}
@@ -1087,7 +1087,7 @@ export default function AuthScreen() {
 
                 {/* Aviso de rol asignado por defecto (principio de mínimo privilegio) */}
                 <div
-                  className="auth-stagger-rise rounded-xl border border-emerald-200/80 bg-emerald-50/70 px-4 py-3 text-xs text-slate-700"
+                  className="auth-stagger-rise rounded-xl bg-emerald-50/70 px-4 py-3 text-xs text-slate-700"
                   style={{ animationDelay: '180ms' }}
                 >
                   <p className="flex items-center gap-2 font-semibold text-[#00753A]">
