@@ -218,7 +218,7 @@ function isFiniteNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value);
 }
 
-function isPhysicalSensorFailure(
+export function isPhysicalSensorFailure(
   tipoVariable: string,
   valor: number | null | undefined,
 ): boolean {

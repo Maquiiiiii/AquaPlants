@@ -18,6 +18,7 @@ export interface CropCatalogItem {
   diasCosechaMax: number;
   fotoperiodoSugerido: string;
   temperaturaSugerida: string;
+  dpv_optimo?: { min: number; max: number };
   umbralesSugeridos: Partial<Record<TipoVariable, SuggestedThresholdRange>>;
 }
 
