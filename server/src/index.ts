@@ -24,7 +24,11 @@ import {
   verifyTelemetryBatch,
   type IngestMeasurementInput,
 } from './telemetryService.js';
-import { assignUserRoleByAdmin } from './adminRoleService.js';
+import {
+  assignUserResourcesByAdmin,
+  assignUserRoleByAdmin,
+  isPayloadAllowedForUser,
+} from './adminRoleService.js';
 import {
   buildServerAuditEntry,
   canRoleRecordAuditAction,
@@ -139,6 +143,47 @@ app.post(
       if (!Array.isArray(body?.payloads) || body.payloads.length > 200) {
         res.status(400).json({ error: 'Se requiere "payloads" (arreglo de hasta 200 elementos).' });
         return;
+      }
+
+      const payloads = body.payloads.filter((p): p is string => typeof p === 'string');
+
+      // Autorización granular: usuarios no-Administrador solo pueden descifrar
+      // `ubicacion_cifrada` de sus instalaciones asignadas (jamás `token_dispositivo_cifrado`).
+      const actor = req.authUser!;
+      if (actor.rol !== 'Administrador') {
+        const nonEmptyPayloads = payloads.filter((p) => p.trim().length > 0);
+        if (nonEmptyPayloads.length > 0) {
+          if (actor.instalaciones_asignadas.length === 0) {
+            res.status(403).json({
+              error: 'Acceso denegado: no tienes instalaciones asignadas para descifrar.',
+            });
+            return;
+          }
+
+          const firestore = getAdminFirestore();
+          const allowedLocations = new Set<string>();
+          for (let i = 0; i < actor.instalaciones_asignadas.length; i += 30) {
+            const chunk = actor.instalaciones_asignadas.slice(i, i + 30);
+            const snap = await firestore
+              .collection('instalaciones')
+              .where('id_sistema', 'in', chunk)
+              .get();
+            for (const docSnap of snap.docs) {
+              const ubicacion = docSnap.data()?.ubicacion_cifrada;
+              if (typeof ubicacion === 'string' && ubicacion.length > 0) {
+                allowedLocations.add(ubicacion);
+              }
+            }
+          }
+
+          if (!isPayloadAllowedForUser(actor.rol, nonEmptyPayloads, allowedLocations)) {
+            res.status(403).json({
+              error:
+                'Acceso denegado: solo puedes descifrar ubicaciones de tus instalaciones asignadas (tokens de hardware bloqueados).',
+            });
+            return;
+          }
+        }
       }
 
       const results = await Promise.all(
@@ -358,6 +403,36 @@ app.patch(
     } catch (error) {
       const message =
         error instanceof Error ? error.message : 'Error al actualizar el rol del usuario.';
+      const status = message.includes('no existe') ? 404 : 400;
+      res.status(status).json({ error: message });
+    }
+  },
+);
+
+/**
+ * Asigna o actualiza `instalaciones_asignadas` y `cultivos_asignados` de un usuario (exclusivo Administrador).
+ */
+app.patch(
+  '/api/admin/users/:uid/assignments',
+  requireRole(['Administrador']),
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const targetUid = typeof req.params.uid === 'string' ? req.params.uid : '';
+      const body = req.body as {
+        instalaciones_asignadas?: unknown;
+        cultivos_asignados?: unknown;
+      };
+      const result = await assignUserResourcesByAdmin(
+        req.authUser!,
+        targetUid,
+        body?.instalaciones_asignadas ?? [],
+        body?.cultivos_asignados ?? [],
+        auditHmacSecret,
+      );
+      res.json(result);
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Error al actualizar asignaciones del usuario.';
       const status = message.includes('no existe') ? 404 : 400;
       res.status(status).json({ error: message });
     }

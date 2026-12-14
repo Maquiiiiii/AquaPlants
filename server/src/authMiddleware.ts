@@ -7,6 +7,19 @@ export interface AuthenticatedUser {
   uid: string;
   email: string;
   rol: UserRole;
+  instalaciones_asignadas: string[];
+  cultivos_asignados: string[];
+}
+
+function normalizeIdArray(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const unique = new Set<string>();
+  for (const item of value) {
+    if (typeof item === 'string' && item.trim().length > 0) {
+      unique.add(item.trim());
+    }
+  }
+  return Array.from(unique);
 }
 
 export interface AuthenticatedRequest extends Request {
@@ -102,6 +115,8 @@ export function requireRole(allowedRoles: readonly UserRole[]) {
         uid: decoded.uid,
         email: typeof decoded.email === 'string' ? decoded.email : String(data?.email ?? ''),
         rol,
+        instalaciones_asignadas: normalizeIdArray(data?.instalaciones_asignadas),
+        cultivos_asignados: normalizeIdArray(data?.cultivos_asignados),
       };
       next();
     } catch (error) {
