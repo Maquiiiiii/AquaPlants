@@ -11,6 +11,7 @@ import {
 import {
   createUserWithEmailAndPassword,
   onAuthStateChanged,
+  sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signOut,
   type User,
@@ -93,6 +94,7 @@ interface AuthContextValue {
     email: string,
     password: string,
   ) => Promise<void>;
+  resetPassword: (email: string) => Promise<void>;
   logout: () => Promise<void>;
   clearAuthError: () => void;
 }
@@ -435,6 +437,44 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     await signOut(auth);
   }, [profile]);
 
+  const resetPassword = useCallback(async (rawEmail: string) => {
+    setAuthError(null);
+    if (!auth) {
+      const msg = firebaseInitError ?? 'Firebase no está configurado.';
+      setAuthError(msg);
+      throw new Error(msg);
+    }
+
+    const cleanEmail = sanitizeInput(rawEmail).toLowerCase();
+    if (!EMAIL_REGEX.test(cleanEmail)) {
+      const msg = 'Ingresa un correo electrónico con formato válido.';
+      setAuthError(msg);
+      throw new Error(msg);
+    }
+
+    try {
+      await sendPasswordResetEmail(auth, cleanEmail);
+    } catch (error) {
+      const code =
+        error && typeof error === 'object' && 'code' in error
+          ? String((error as { code: unknown }).code)
+          : '';
+      // Evitar enumeración de cuentas si el correo no existe
+      if (code === 'auth/user-not-found') {
+        return;
+      }
+      if (code === 'auth/too-many-requests') {
+        const msg =
+          'Se excedió el límite de solicitudes de recuperación. Espera unos minutos antes de reintentar.';
+        setAuthError(msg);
+        throw new Error(msg);
+      }
+      const msg = mapFirebaseError(error);
+      setAuthError(msg);
+      throw new Error(msg);
+    }
+  }, []);
+
   const value = useMemo<AuthContextValue>(
     () => ({
       user,
@@ -446,10 +486,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       configError: firebaseInitError,
       login,
       register,
+      resetPassword,
       logout,
       clearAuthError,
     }),
-    [user, profile, loading, profileLoading, authError, login, register, logout, clearAuthError],
+    [
+      user,
+      profile,
+      loading,
+      profileLoading,
+      authError,
+      login,
+      register,
+      resetPassword,
+      logout,
+      clearAuthError,
+    ],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

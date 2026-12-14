@@ -19,11 +19,12 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 
-type AuthView = 'login' | 'register';
+type AuthView = 'login' | 'register' | 'reset';
 
 type FieldKey =
   | 'loginEmail'
   | 'loginPassword'
+  | 'resetEmail'
   | 'regNombre'
   | 'regEmail'
   | 'regPassword'
@@ -136,6 +137,7 @@ export default function AuthScreen() {
     configError,
     login,
     register,
+    resetPassword,
     clearAuthError,
   } = useAuth();
 
@@ -155,6 +157,11 @@ export default function AuthScreen() {
   const [showRegPassword, setShowRegPassword] = useState(false);
   const [showRegConfirmPassword, setShowRegConfirmPassword] = useState(false);
   const [regSubmitting, setRegSubmitting] = useState(false);
+
+  // Estado Recuperación de contraseña
+  const [resetEmail, setResetEmail] = useState('');
+  const [resetSubmitting, setResetSubmitting] = useState(false);
+  const [resetCooldown, setResetCooldown] = useState(0);
 
   // Errores por campo y disparo de animación shake
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
@@ -177,6 +184,15 @@ export default function AuthScreen() {
       rot: item.baseRotate,
     }))
   );
+
+  // Cooldown de reenvío para recuperación de contraseña
+  useEffect(() => {
+    if (resetCooldown <= 0) return;
+    const timer = window.setInterval(() => {
+      setResetCooldown((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [resetCooldown]);
 
   // Marcar campos en rojo con temblor ante error de Firebase Authentication
   useEffect(() => {
@@ -300,7 +316,35 @@ export default function AuthScreen() {
     clearAuthError();
     setUiMessage(null);
     setFieldErrors({});
+    if (nextView === 'reset' && loginEmail.trim().length > 0 && !resetEmail) {
+      setResetEmail(loginEmail.trim());
+    }
     setView(nextView);
+  };
+
+  const handleResetSubmit = async (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    clearAuthError();
+    setUiMessage(null);
+
+    const emailErr = validateEmail(resetEmail);
+    if (emailErr) {
+      setFieldErrors({ resetEmail: emailErr });
+      setShakeTrigger((c) => c + 1);
+      return;
+    }
+
+    setFieldErrors({});
+    setResetSubmitting(true);
+    try {
+      await resetPassword(resetEmail.trim());
+      setUiMessage(
+        'Si el correo está registrado, recibirás un enlace para restablecer tu contraseña.',
+      );
+      setResetCooldown(30);
+    } finally {
+      setResetSubmitting(false);
+    }
   };
 
   const handleLoginSubmit = async (e: FormEvent<HTMLFormElement>) => {
@@ -540,12 +584,21 @@ export default function AuthScreen() {
                   className="auth-stagger-rise"
                   style={{ animationDelay: '90ms' }}
                 >
-                  <label
-                    htmlFor="login-password"
-                    className="mb-2 block text-xs font-semibold text-slate-700"
-                  >
-                    Contraseña
-                  </label>
+                  <div className="mb-2 flex items-center justify-between gap-2">
+                    <label
+                      htmlFor="login-password"
+                      className="block text-xs font-semibold text-slate-700"
+                    >
+                      Contraseña
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => switchView('reset')}
+                      className="text-xs font-semibold text-[#00753A] hover:underline"
+                    >
+                      ¿Olvidaste tu contraseña?
+                    </button>
+                  </div>
                   <div
                     key={`login-pass-${fieldErrors.loginPassword ? shakeTrigger : 0}`}
                     className={`relative ${
@@ -640,6 +693,106 @@ export default function AuthScreen() {
                   className="font-semibold text-[#00753A] hover:underline"
                 >
                   Crear cuenta
+                </button>
+              </p>
+            </div>
+          ) : view === 'reset' ? (
+            <div key="reset-view">
+              <header
+                className="auth-stagger-rise mb-8"
+                style={{ animationDelay: '0ms' }}
+              >
+                <h1 className="text-2xl font-bold tracking-tight text-slate-900 sm:text-[28px]">
+                  Recuperar Contraseña
+                </h1>
+                <p className="mt-2 text-sm text-slate-500">
+                  Ingresa tu correo para recibir instrucciones de restablecimiento.
+                </p>
+              </header>
+
+              <form noValidate onSubmit={handleResetSubmit} className="space-y-5">
+                <div
+                  className="auth-stagger-rise"
+                  style={{ animationDelay: '45ms' }}
+                >
+                  <label
+                    htmlFor="reset-email"
+                    className="mb-2 block text-xs font-semibold text-slate-700"
+                  >
+                    Correo electrónico
+                  </label>
+                  <div
+                    key={`reset-email-${fieldErrors.resetEmail ? shakeTrigger : 0}`}
+                    className={fieldErrors.resetEmail ? 'animate-input-shake' : ''}
+                  >
+                    <input
+                      id="reset-email"
+                      name="email"
+                      type="email"
+                      value={resetEmail}
+                      onChange={(e) => {
+                        setResetEmail(e.target.value);
+                        clearFieldError('resetEmail');
+                      }}
+                      onBlur={() => {
+                        if (resetEmail.trim().length > 0) {
+                          const err = validateEmail(resetEmail);
+                          if (err) {
+                            setFieldErrors((prev) => ({
+                              ...prev,
+                              resetEmail: err,
+                            }));
+                          }
+                        }
+                      }}
+                      autoComplete="email"
+                      placeholder="operador@aquaplants.cl"
+                      className={getInputClassName(Boolean(fieldErrors.resetEmail))}
+                    />
+                  </div>
+                  {fieldErrors.resetEmail && (
+                    <p className="mt-1.5 text-xs text-red-600">
+                      {fieldErrors.resetEmail}
+                    </p>
+                  )}
+                </div>
+
+                <div
+                  className="auth-stagger-rise"
+                  style={{ animationDelay: '100ms' }}
+                >
+                  <button
+                    type="submit"
+                    disabled={resetSubmitting || resetCooldown > 0 || !isConfigured}
+                    className="group relative mt-4 flex w-full items-center justify-center gap-2 overflow-hidden rounded-lg bg-gradient-to-r from-[#F7C224] via-[#EEAD0E] to-[#E29C06] py-3.5 text-sm font-semibold leading-none text-slate-950 shadow-[0_8px_20px_-4px_rgba(230,166,8,0.42),inset_0_1px_0_rgba(255,255,255,0.5)] transition-all duration-200 hover:-translate-y-0.5 hover:brightness-[1.03] active:translate-y-0 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <span className="relative z-10">
+                      {resetSubmitting
+                        ? 'Enviando enlace...'
+                        : resetCooldown > 0
+                          ? `Reenviar disponible en ${resetCooldown} s`
+                          : 'Enviar enlace de recuperación'}
+                    </span>
+                    {resetSubmitting ? (
+                      <Loader2 className="relative z-10 h-4 w-4 shrink-0 animate-spin" />
+                    ) : (
+                      <ArrowRight className="relative z-10 h-4 w-4 shrink-0 translate-y-[0.5px]" />
+                    )}
+                  </button>
+                </div>
+              </form>
+
+              <p
+                className="auth-stagger-rise mt-7 text-center text-sm text-slate-600"
+                style={{ animationDelay: '140ms' }}
+              >
+                ¿Recordaste tu contraseña?{' '}
+                <button
+                  type="button"
+                  onClick={() => switchView('login')}
+                  className="font-semibold text-[#00753A] hover:underline"
+                >
+                  Volver a Iniciar Sesión
                 </button>
               </p>
             </div>

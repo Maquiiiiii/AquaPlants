@@ -294,6 +294,29 @@ export async function callServerCrudApi<TResponse>(
   return callCryptoApi<TResponse>(path, { method, body });
 }
 
+export interface AdminSecurityPolicy {
+  max_intentos_fallidos: number;
+  tiempo_bloqueo_minutos: number;
+  updated_at?: string;
+  updated_by?: string;
+}
+
+export async function fetchAdminSecurityPolicy(): Promise<AdminSecurityPolicy> {
+  return callCryptoApi<AdminSecurityPolicy>('/api/admin/security-policy', {
+    method: 'GET',
+  });
+}
+
+export async function saveAdminSecurityPolicy(
+  max_intentos_fallidos: number,
+  tiempo_bloqueo_minutos: number,
+): Promise<AdminSecurityPolicy> {
+  return callCryptoApi<AdminSecurityPolicy>('/api/admin/security-policy', {
+    method: 'PUT',
+    body: { max_intentos_fallidos, tiempo_bloqueo_minutos },
+  });
+}
+
 /**
  * Genera el digest hexadecimal en minúsculas usando SHA-256.
  */

@@ -19,6 +19,8 @@ import {
   subscribeLocalAuditEvents,
 } from '../security/auditService';
 import {
+  fetchAdminSecurityPolicy,
+  saveAdminSecurityPolicy,
   verifyAuditLogSignatures,
   verifyTelemetrySignatures,
 } from '../security/cryptoService';
@@ -59,6 +61,7 @@ const ACTION_LABELS: Record<string, string> = {
   CUENTA_BLOQUEADA: 'Cuenta bloqueada por fuerza bruta',
   REGISTRAR_DISPOSITIVO_IOT: 'Registro de dispositivo IoT',
   REVOCAR_DISPOSITIVO_IOT: 'Revocación de dispositivo IoT',
+  ACTUALIZAR_POLITICA_SEGURIDAD: 'Actualización de política de bloqueo',
 };
 
 const MONTH_NAMES_ES = [
@@ -130,6 +133,15 @@ export default function SecurityAudit({ profile }: SecurityAuditProps) {
   const [medCursor, setMedCursor] = useState<QueryDocumentSnapshot<DocumentData> | null>(null);
   const [hasMoreMed, setHasMoreMed] = useState(false);
   const [loadingMoreMed, setLoadingMoreMed] = useState(false);
+
+  const [policyMaxAttempts, setPolicyMaxAttempts] = useState<string>('5');
+  const [policyLockoutMinutes, setPolicyLockoutMinutes] = useState<string>('15');
+  const [policyLoading, setPolicyLoading] = useState(false);
+  const [policySaving, setPolicySaving] = useState(false);
+  const [policyFeedback, setPolicyFeedback] = useState<{
+    type: 'ok' | 'error';
+    text: string;
+  } | null>(null);
 
   const [actionFilter, setActionFilter] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -212,6 +224,67 @@ export default function SecurityAudit({ profile }: SecurityAuditProps) {
       unsubInst();
     };
   }, [profile, verifyNewAuditIds, verifyNewMedicionIds]);
+
+  useEffect(() => {
+    if (profile?.rol !== 'Administrador') return;
+    let cancelled = false;
+    setPolicyLoading(true);
+    void fetchAdminSecurityPolicy()
+      .then((cfg) => {
+        if (cancelled) return;
+        setPolicyMaxAttempts(String(cfg.max_intentos_fallidos));
+        setPolicyLockoutMinutes(String(cfg.tiempo_bloqueo_minutos));
+      })
+      .catch(() => {
+        // Mantener valores actuales si el servicio no está disponible
+      })
+      .finally(() => {
+        if (!cancelled) setPolicyLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [profile?.rol]);
+
+  async function handleSaveSecurityPolicy(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    setPolicyFeedback(null);
+    const maxAttempts = Number(policyMaxAttempts);
+    const lockMinutes = Number(policyLockoutMinutes);
+
+    if (!Number.isInteger(maxAttempts) || maxAttempts < 3 || maxAttempts > 15) {
+      setPolicyFeedback({
+        type: 'error',
+        text: 'El máximo de intentos fallidos debe ser un entero entre 3 y 15.',
+      });
+      return;
+    }
+    if (!Number.isInteger(lockMinutes) || lockMinutes < 1 || lockMinutes > 120) {
+      setPolicyFeedback({
+        type: 'error',
+        text: 'El tiempo de bloqueo debe ser un entero entre 1 y 120 minutos.',
+      });
+      return;
+    }
+
+    setPolicySaving(true);
+    try {
+      const saved = await saveAdminSecurityPolicy(maxAttempts, lockMinutes);
+      setPolicyMaxAttempts(String(saved.max_intentos_fallidos));
+      setPolicyLockoutMinutes(String(saved.tiempo_bloqueo_minutos));
+      setPolicyFeedback({
+        type: 'ok',
+        text: `Política guardada: ${saved.max_intentos_fallidos} intentos / ${saved.tiempo_bloqueo_minutos} min de bloqueo.`,
+      });
+    } catch (err) {
+      setPolicyFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Error al guardar política de bloqueo.',
+      });
+    } finally {
+      setPolicySaving(false);
+    }
+  }
 
   async function handleLoadMoreMediciones() {
     if (!profile || !medCursor || loadingMoreMed) return;
@@ -350,6 +423,94 @@ export default function SecurityAudit({ profile }: SecurityAuditProps) {
         <p role="alert" className="rounded-2xl border-0 bg-[#FDF7F7] px-4 py-3 text-sm text-[#9E2A2B]">
           {streamError}
         </p>
+      )}
+
+      {profile?.rol === 'Administrador' && (
+        <form
+          onSubmit={(e) => void handleSaveSecurityPolicy(e)}
+          className="rounded-3xl border-0 bg-white p-6 shadow-[0_2px_12px_rgba(15,23,42,0.03)]"
+        >
+          <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-end">
+            <div className="space-y-1">
+              <h3 className="text-base font-semibold text-slate-900">
+                Política de Bloqueo y Fuerza Bruta
+              </h3>
+              <p className="text-xs text-slate-500">
+                Parámetros activos en <span className="font-mono">configuraciones/seguridad_auth</span>{' '}
+                aplicados en tiempo real por el servidor
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-end gap-3">
+              <div>
+                <label
+                  htmlFor="policy-max-attempts"
+                  className="mb-1 block text-xs font-semibold text-slate-700"
+                >
+                  Máx. intentos fallidos (3–15)
+                </label>
+                <input
+                  id="policy-max-attempts"
+                  type="number"
+                  min={3}
+                  max={15}
+                  step={1}
+                  disabled={policyLoading || policySaving}
+                  value={policyMaxAttempts}
+                  onChange={(e) => {
+                    setPolicyMaxAttempts(e.target.value);
+                    setPolicyFeedback(null);
+                  }}
+                  className="w-36 rounded-xl border border-slate-200 bg-[#F4F6F5] px-3 py-2 text-sm font-medium text-slate-900 tabular-nums focus:border-[#00753A] focus:bg-white focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="policy-lockout-minutes"
+                  className="mb-1 block text-xs font-semibold text-slate-700"
+                >
+                  Tiempo de bloqueo (1–120 min)
+                </label>
+                <input
+                  id="policy-lockout-minutes"
+                  type="number"
+                  min={1}
+                  max={120}
+                  step={1}
+                  disabled={policyLoading || policySaving}
+                  value={policyLockoutMinutes}
+                  onChange={(e) => {
+                    setPolicyLockoutMinutes(e.target.value);
+                    setPolicyFeedback(null);
+                  }}
+                  className="w-36 rounded-xl border border-slate-200 bg-[#F4F6F5] px-3 py-2 text-sm font-medium text-slate-900 tabular-nums focus:border-[#00753A] focus:bg-white focus:outline-none"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={policyLoading || policySaving}
+                className="rounded-xl bg-[#00753A] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#005E2E] disabled:opacity-50"
+              >
+                {policySaving ? 'Guardando...' : 'Guardar política'}
+              </button>
+            </div>
+          </div>
+
+          {policyFeedback && (
+            <p
+              role={policyFeedback.type === 'error' ? 'alert' : undefined}
+              className={`mt-3 rounded-xl px-3.5 py-2 text-xs font-medium ${
+                policyFeedback.type === 'ok'
+                  ? 'bg-[#E2EFE6] text-[#1B432C]'
+                  : 'bg-[#FDF7F7] text-[#9E2A2B]'
+              }`}
+            >
+              {policyFeedback.text}
+            </p>
+          )}
+        </form>
       )}
 
       {/* BLOQUE 1: 4 TARJETAS KPI TONALES */}
