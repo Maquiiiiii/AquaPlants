@@ -138,13 +138,14 @@ export default function ManagementReport({
   const [refreshing, setRefreshing] = useState(false);
 
   useEffect(() => {
-    const unsubInst = subscribeInstalaciones(setInstalaciones, setStreamError);
-    const unsubCult = subscribeCultivos(setCultivos, setStreamError);
-    const unsubSen = subscribeSensores(setSensores, setStreamError);
-    const unsubMed = subscribeMediciones(null, setMediciones, setStreamError);
-    const unsubAle = subscribeAlertas(null, setAlertas, setStreamError);
+    if (!profile) return;
+    const unsubInst = subscribeInstalaciones(setInstalaciones, setStreamError, profile);
+    const unsubCult = subscribeCultivos(setCultivos, setStreamError, profile);
+    const unsubSen = subscribeSensores(setSensores, setStreamError, profile);
+    const unsubMed = subscribeMediciones(null, setMediciones, setStreamError, profile);
+    const unsubAle = subscribeAlertas(null, setAlertas, setStreamError, profile);
     const unsubLog =
-      profile?.rol === 'Administrador'
+      profile.rol === 'Administrador'
         ? subscribeAuditLogs(null, setAuditLogs, setStreamError)
         : (() => {
             setAuditLogs([]);
@@ -159,7 +160,7 @@ export default function ManagementReport({
       unsubAle();
       unsubLog();
     };
-  }, [profile?.rol]);
+  }, [profile]);
 
   useEffect(() => {
     let cancelled = false;

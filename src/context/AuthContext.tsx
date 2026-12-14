@@ -25,6 +25,18 @@ const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const MIN_PASSWORD_LENGTH = 8;
 const SESSION_PROFILE_KEY = 'aquaplants_auth_profile';
 
+function normalizeStringList(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const unique = new Set<string>();
+  for (const item of value) {
+    if (typeof item === 'string') {
+      const clean = sanitizeInput(item);
+      if (clean.length > 0) unique.add(clean);
+    }
+  }
+  return Array.from(unique);
+}
+
 function readCachedProfile(): UserProfile | null {
   try {
     if (typeof window === 'undefined' || !window.sessionStorage) return null;
@@ -41,6 +53,8 @@ function readCachedProfile(): UserProfile | null {
       email: sanitizeInput(parsed.email),
       rol,
       fecha_creacion: String(parsed.fecha_creacion ?? ''),
+      instalaciones_asignadas: normalizeStringList(parsed.instalaciones_asignadas),
+      cultivos_asignados: normalizeStringList(parsed.cultivos_asignados),
     };
   } catch {
     return null;
@@ -149,6 +163,8 @@ async function fetchUserProfile(uid: string): Promise<UserProfile | null> {
     email: sanitizeInput(String(data.email ?? '')),
     rol,
     fecha_creacion: String(data.fecha_creacion ?? ''),
+    instalaciones_asignadas: normalizeStringList(data.instalaciones_asignadas),
+    cultivos_asignados: normalizeStringList(data.cultivos_asignados),
   };
 }
 
@@ -316,6 +332,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           email: cleanEmail,
           rol: defaultRole,
           fecha_creacion: new Date().toISOString(),
+          instalaciones_asignadas: [],
+          cultivos_asignados: [],
         };
 
         await setDoc(doc(db, 'usuarios', uid), newProfile);

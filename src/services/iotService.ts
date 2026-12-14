@@ -6,6 +6,7 @@ import {
   orderBy,
   query,
   updateDoc,
+  where,
   type Unsubscribe,
 } from 'firebase/firestore';
 import { db } from '../firebase/config';
@@ -18,7 +19,7 @@ import {
   decryptOfflinePayload,
   encryptOfflinePayload,
 } from '../security/offlineCrypto';
-import type { CrudActor } from './crudService';
+import { chunkQueryIds, type AccessScope, type CrudActor } from './crudService';
 import {
   ESTADOS_ALERTA,
   ESTADOS_MEDICION,
@@ -293,97 +294,169 @@ export function subscribeMediciones(
   maxRecords: number | null,
   onData: (items: Medicion[]) => void,
   onError: (message: string) => void,
+  accessScope?: AccessScope | null,
 ): Unsubscribe {
   if (!db) {
     onError('Firestore no está configurado.');
     return () => {};
   }
 
-  const q =
-    maxRecords !== null && maxRecords > 0
-      ? query(collection(db, 'mediciones'), orderBy('timestamp', 'desc'), limit(maxRecords))
-      : query(collection(db, 'mediciones'), orderBy('timestamp', 'desc'));
+  const isAdminScope = !accessScope || accessScope.rol === 'Administrador';
+  const sysChunks = isAdminScope ? [] : chunkQueryIds(accessScope?.instalaciones_asignadas ?? []);
 
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      const items: Medicion[] = snapshot.docs.map((docSnap) => {
-        const data = docSnap.data();
-        const tipo: TipoVariable = isValidEnum(data.tipo_variable, TIPOS_VARIABLE)
-          ? data.tipo_variable
-          : 'caudal';
-        const estado: EstadoMedicion = isValidEnum(data.estado_conexion, ESTADOS_MEDICION)
-          ? data.estado_conexion
-          : 'En línea';
+  if (!isAdminScope && sysChunks.length === 0) {
+    onData([]);
+    return () => {};
+  }
 
-        return {
-          id: docSnap.id,
-          id_sistema: String(data.id_sistema ?? ''),
-          id_dispositivo: String(data.id_dispositivo ?? ''),
-          id_sensor: String(data.id_sensor ?? ''),
-          tipo_variable: tipo,
-          valor: Number(data.valor ?? 0),
-          unidad: String(data.unidad ?? ''),
-          timestamp: String(data.timestamp ?? ''),
-          estado_conexion: estado,
-          alerta: Boolean(data.alerta),
-          hash_integridad: String(data.hash_integridad ?? ''),
-        };
-      });
-      onData(items);
-    },
-    (error) => {
-      onError(`Error leyendo mediciones en tiempo real: ${error.message}`);
-    },
+  const firestore = db;
+  const queries = isAdminScope
+    ? [
+        maxRecords !== null && maxRecords > 0
+          ? query(collection(firestore, 'mediciones'), orderBy('timestamp', 'desc'), limit(maxRecords))
+          : query(collection(firestore, 'mediciones'), orderBy('timestamp', 'desc')),
+      ]
+    : sysChunks.map((chunk) =>
+        query(collection(firestore, 'mediciones'), where('id_sistema', 'in', chunk)),
+      );
+
+  const chunkResults = new Map<number, Medicion[]>();
+  const emitMerged = () => {
+    const merged = new Map<string, Medicion>();
+    for (const list of chunkResults.values()) {
+      for (const item of list) {
+        merged.set(item.id, item);
+      }
+    }
+    const sorted = Array.from(merged.values()).sort((a, b) =>
+      b.timestamp.localeCompare(a.timestamp),
+    );
+    onData(maxRecords !== null && maxRecords > 0 ? sorted.slice(0, maxRecords) : sorted);
+  };
+
+  const unsubs = queries.map((q, chunkIdx) =>
+    onSnapshot(
+      q,
+      (snapshot) => {
+        const items: Medicion[] = snapshot.docs.map((docSnap) => {
+          const data = docSnap.data();
+          const tipo: TipoVariable = isValidEnum(data.tipo_variable, TIPOS_VARIABLE)
+            ? data.tipo_variable
+            : 'caudal';
+          const estado: EstadoMedicion = isValidEnum(data.estado_conexion, ESTADOS_MEDICION)
+            ? data.estado_conexion
+            : 'En línea';
+
+          return {
+            id: docSnap.id,
+            id_sistema: String(data.id_sistema ?? ''),
+            id_dispositivo: String(data.id_dispositivo ?? ''),
+            id_sensor: String(data.id_sensor ?? ''),
+            tipo_variable: tipo,
+            valor: Number(data.valor ?? 0),
+            unidad: String(data.unidad ?? ''),
+            timestamp: String(data.timestamp ?? ''),
+            estado_conexion: estado,
+            alerta: Boolean(data.alerta),
+            hash_integridad: String(data.hash_integridad ?? ''),
+          };
+        });
+        chunkResults.set(chunkIdx, items);
+        emitMerged();
+      },
+      (error) => {
+        onError(`Error leyendo mediciones en tiempo real: ${error.message}`);
+      },
+    ),
   );
+
+  return () => {
+    unsubs.forEach((unsub) => unsub());
+  };
 }
 
 export function subscribeAlertas(
   maxRecords: number | null,
   onData: (items: Alerta[]) => void,
   onError: (message: string) => void,
+  accessScope?: AccessScope | null,
 ): Unsubscribe {
   if (!db) {
     onError('Firestore no está configurado.');
     return () => {};
   }
 
-  const q =
-    maxRecords !== null && maxRecords > 0
-      ? query(collection(db, 'alertas'), orderBy('timestamp', 'desc'), limit(maxRecords))
-      : query(collection(db, 'alertas'), orderBy('timestamp', 'desc'));
+  const isAdminScope = !accessScope || accessScope.rol === 'Administrador';
+  const sysChunks = isAdminScope ? [] : chunkQueryIds(accessScope?.instalaciones_asignadas ?? []);
 
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      const items: Alerta[] = snapshot.docs.map((docSnap) => {
-        const data = docSnap.data();
-        const nivel: NivelAlerta = isValidEnum(data.nivel, NIVELES_ALERTA)
-          ? data.nivel
-          : 'Advertencia';
-        const estado: EstadoAlerta = isValidEnum(data.estado, ESTADOS_ALERTA)
-          ? data.estado
-          : 'Activa';
+  if (!isAdminScope && sysChunks.length === 0) {
+    onData([]);
+    return () => {};
+  }
 
-        return {
-          id: docSnap.id,
-          id_sistema: String(data.id_sistema ?? ''),
-          id_sensor: String(data.id_sensor ?? ''),
-          tipo_variable: String(data.tipo_variable ?? ''),
-          valor_registrado: Number(data.valor_registrado ?? 0),
-          umbral_superado: String(data.umbral_superado ?? ''),
-          mensaje: String(data.mensaje ?? ''),
-          nivel,
-          estado,
-          timestamp: String(data.timestamp ?? ''),
-        };
-      });
-      onData(items);
-    },
-    (error) => {
-      onError(`Error leyendo alertas en tiempo real: ${error.message}`);
-    },
+  const firestore = db;
+  const queries = isAdminScope
+    ? [
+        maxRecords !== null && maxRecords > 0
+          ? query(collection(firestore, 'alertas'), orderBy('timestamp', 'desc'), limit(maxRecords))
+          : query(collection(firestore, 'alertas'), orderBy('timestamp', 'desc')),
+      ]
+    : sysChunks.map((chunk) =>
+        query(collection(firestore, 'alertas'), where('id_sistema', 'in', chunk)),
+      );
+
+  const chunkResults = new Map<number, Alerta[]>();
+  const emitMerged = () => {
+    const merged = new Map<string, Alerta>();
+    for (const list of chunkResults.values()) {
+      for (const item of list) {
+        merged.set(item.id, item);
+      }
+    }
+    const sorted = Array.from(merged.values()).sort((a, b) =>
+      b.timestamp.localeCompare(a.timestamp),
+    );
+    onData(maxRecords !== null && maxRecords > 0 ? sorted.slice(0, maxRecords) : sorted);
+  };
+
+  const unsubs = queries.map((q, chunkIdx) =>
+    onSnapshot(
+      q,
+      (snapshot) => {
+        const items: Alerta[] = snapshot.docs.map((docSnap) => {
+          const data = docSnap.data();
+          const nivel: NivelAlerta = isValidEnum(data.nivel, NIVELES_ALERTA)
+            ? data.nivel
+            : 'Advertencia';
+          const estado: EstadoAlerta = isValidEnum(data.estado, ESTADOS_ALERTA)
+            ? data.estado
+            : 'Activa';
+
+          return {
+            id: docSnap.id,
+            id_sistema: String(data.id_sistema ?? ''),
+            id_sensor: String(data.id_sensor ?? ''),
+            tipo_variable: String(data.tipo_variable ?? ''),
+            valor_registrado: Number(data.valor_registrado ?? 0),
+            umbral_superado: String(data.umbral_superado ?? ''),
+            mensaje: String(data.mensaje ?? ''),
+            nivel,
+            estado,
+            timestamp: String(data.timestamp ?? ''),
+          };
+        });
+        chunkResults.set(chunkIdx, items);
+        emitMerged();
+      },
+      (error) => {
+        onError(`Error leyendo alertas en tiempo real: ${error.message}`);
+      },
+    ),
   );
+
+  return () => {
+    unsubs.forEach((unsub) => unsub());
+  };
 }
 
 export async function resolverAlerta(

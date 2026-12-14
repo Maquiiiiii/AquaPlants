@@ -123,10 +123,11 @@ export default function SecurityAudit({ profile }: SecurityAuditProps) {
   const [currentPage, setCurrentPage] = useState<number>(1);
 
   useEffect(() => {
+    if (!profile) return;
     const unsubLog = subscribeAuditLogs(null, setCloudLogs, setStreamError);
     const unsubLocal = subscribeLocalAuditEvents(setLocalLogs);
-    const unsubInst = subscribeInstalaciones(setInstalaciones, setStreamError);
-    const unsubMed = subscribeMediciones(null, setMediciones, setStreamError);
+    const unsubInst = subscribeInstalaciones(setInstalaciones, setStreamError, profile);
+    const unsubMed = subscribeMediciones(null, setMediciones, setStreamError, profile);
 
     return () => {
       unsubLog();
@@ -134,7 +135,7 @@ export default function SecurityAudit({ profile }: SecurityAuditProps) {
       unsubInst();
       unsubMed();
     };
-  }, []);
+  }, [profile]);
 
   const { auditLogs, localOnlyIds } = useMemo(() => {
     const cloudIds = new Set(cloudLogs.map((l) => l.id));

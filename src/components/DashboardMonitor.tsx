@@ -276,6 +276,7 @@ export default function DashboardMonitor({
   const resolveAllRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
+    if (!profile) return;
     const unsubInst = subscribeInstalaciones(
       (items) => {
         setInstalaciones(items);
@@ -285,11 +286,12 @@ export default function DashboardMonitor({
         setStreamError(err);
         setInitialLoading(false);
       },
+      profile,
     );
-    const unsubCult = subscribeCultivos(setCultivos, setStreamError);
-    const unsubSen = subscribeSensores(setSensores, setStreamError);
-    const unsubMed = subscribeMediciones(null, setMediciones, setStreamError);
-    const unsubAle = subscribeAlertas(null, setAlertas, setStreamError);
+    const unsubCult = subscribeCultivos(setCultivos, setStreamError, profile);
+    const unsubSen = subscribeSensores(setSensores, setStreamError, profile);
+    const unsubMed = subscribeMediciones(null, setMediciones, setStreamError, profile);
+    const unsubAle = subscribeAlertas(null, setAlertas, setStreamError, profile);
 
     return () => {
       unsubInst();
@@ -298,7 +300,7 @@ export default function DashboardMonitor({
       unsubMed();
       unsubAle();
     };
-  }, []);
+  }, [profile]);
 
   // Cierre inteligente del popover "Resolver todas" (clic fuera, Escape o 6000ms)
   useEffect(() => {

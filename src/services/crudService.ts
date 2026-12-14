@@ -43,6 +43,23 @@ export interface CrudActor {
   rol: UserRole;
 }
 
+export interface AccessScope {
+  rol: UserRole;
+  instalaciones_asignadas?: string[];
+  cultivos_asignados?: string[];
+}
+
+const FIRESTORE_IN_LIMIT = 30;
+
+export function chunkQueryIds(ids: readonly string[], size = FIRESTORE_IN_LIMIT): string[][] {
+  const unique = Array.from(new Set(ids.map((id) => id.trim()).filter(Boolean)));
+  const chunks: string[][] = [];
+  for (let i = 0; i < unique.length; i += size) {
+    chunks.push(unique.slice(i, i + size));
+  }
+  return chunks;
+}
+
 const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 
 function requireFirestore() {
@@ -118,56 +135,67 @@ function mapFirestoreWriteError(error: unknown): Error {
 export function subscribeInstalaciones(
   onData: (items: Instalacion[]) => void,
   onError: (message: string) => void,
+  accessScope?: AccessScope | null,
 ): Unsubscribe {
   if (!db) {
     onError('Firestore no está configurado.');
     return () => {};
   }
 
+  const isAdminScope = !accessScope || accessScope.rol === 'Administrador';
+  const assignedSystems = accessScope?.instalaciones_asignadas ?? [];
+  if (!isAdminScope && assignedSystems.length === 0) {
+    onData([]);
+    return () => {};
+  }
+
   let seq = 0;
-  const q = query(collection(db, 'instalaciones'), orderBy('id_sistema', 'asc'));
+  const chunkResults = new Map<number, Map<string, { data: Record<string, unknown>; ubicacionCifrada: string }>>();
 
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      const currentSeq = ++seq;
-      void (async () => {
-        try {
-          const rawDocs = snapshot.docs.map((docSnap) => {
-            const data = docSnap.data();
-            return {
-              id: docSnap.id,
-              data,
-              ubicacionCifrada: String(data.ubicacion_cifrada ?? ''),
-            };
-          });
+  const emitMerged = () => {
+    const currentSeq = ++seq;
+    const mergedDocs = new Map<string, { data: Record<string, unknown>; ubicacionCifrada: string }>();
+    for (const chunkMap of chunkResults.values()) {
+      for (const [docId, entry] of chunkMap.entries()) {
+        mergedDocs.set(docId, entry);
+      }
+    }
 
-          const nonEmptyPayloads = rawDocs
-            .map((item) => item.ubicacionCifrada)
-            .filter((val) => val.length > 0);
+    const rawDocs = Array.from(mergedDocs.entries()).map(([id, entry]) => ({
+      id,
+      data: entry.data,
+      ubicacionCifrada: entry.ubicacionCifrada,
+    }));
 
-          const decryptedMap = new Map<string, string>();
-          if (nonEmptyPayloads.length > 0) {
-            try {
-              const results = await decryptSensitiveFields(nonEmptyPayloads);
-              nonEmptyPayloads.forEach((cipher, idx) => {
-                const item = results[idx];
-                decryptedMap.set(
-                  cipher,
-                  item?.ok ? item.value : (item?.value || 'Error de descifrado en servidor.'),
-                );
-              });
-            } catch {
-              nonEmptyPayloads.forEach((cipher) => {
-                decryptedMap.set(
-                  cipher,
-                  'Descifrado pendiente (servicio criptográfico no disponible)',
-                );
-              });
-            }
+    void (async () => {
+      try {
+        const nonEmptyPayloads = rawDocs
+          .map((item) => item.ubicacionCifrada)
+          .filter((val) => val.length > 0);
+
+        const decryptedMap = new Map<string, string>();
+        if (nonEmptyPayloads.length > 0) {
+          try {
+            const results = await decryptSensitiveFields(nonEmptyPayloads);
+            nonEmptyPayloads.forEach((cipher, idx) => {
+              const item = results[idx];
+              decryptedMap.set(
+                cipher,
+                item?.ok ? item.value : (item?.value || 'Error de descifrado en servidor.'),
+              );
+            });
+          } catch {
+            nonEmptyPayloads.forEach((cipher) => {
+              decryptedMap.set(
+                cipher,
+                'Descifrado pendiente (servicio criptográfico no disponible)',
+              );
+            });
           }
+        }
 
-          const items = rawDocs.map((item): Instalacion => {
+        const items = rawDocs
+          .map((item): Instalacion => {
             const { data, ubicacionCifrada } = item;
             const ubicacionDescifrada = ubicacionCifrada
               ? (decryptedMap.get(ubicacionCifrada) ?? '')
@@ -190,24 +218,53 @@ export function subscribeInstalaciones(
               estado_conexion: estado,
               ultima_comunicacion: String(data.ultima_comunicacion ?? ''),
             };
-          });
+          })
+          .sort((a, b) => a.id_sistema.localeCompare(b.id_sistema));
 
-          if (currentSeq === seq) {
-            onData(items);
-          }
-        } catch (error) {
-          onError(
-            error instanceof Error
-              ? error.message
-              : 'Error al descifrar instalaciones.',
-          );
+        if (currentSeq === seq) {
+          onData(items);
         }
-      })();
-    },
-    (error) => {
-      onError(`Error leyendo instalaciones: ${error.message}`);
-    },
+      } catch (error) {
+        onError(
+          error instanceof Error
+            ? error.message
+            : 'Error al descifrar instalaciones.',
+        );
+      }
+    })();
+  };
+
+  const firestore = db;
+  const queries = isAdminScope
+    ? [query(collection(firestore, 'instalaciones'), orderBy('id_sistema', 'asc'))]
+    : chunkQueryIds(assignedSystems).map((chunk) =>
+        query(collection(firestore, 'instalaciones'), where('id_sistema', 'in', chunk)),
+      );
+
+  const unsubs = queries.map((q, chunkIdx) =>
+    onSnapshot(
+      q,
+      (snapshot) => {
+        const map = new Map<string, { data: Record<string, unknown>; ubicacionCifrada: string }>();
+        for (const docSnap of snapshot.docs) {
+          const data = docSnap.data();
+          map.set(docSnap.id, {
+            data,
+            ubicacionCifrada: String(data.ubicacion_cifrada ?? ''),
+          });
+        }
+        chunkResults.set(chunkIdx, map);
+        emitMerged();
+      },
+      (error) => {
+        onError(`Error leyendo instalaciones: ${error.message}`);
+      },
+    ),
   );
+
+  return () => {
+    unsubs.forEach((unsub) => unsub());
+  };
 }
 
 export async function createInstalacion(
@@ -332,37 +389,75 @@ export async function deleteInstalacion(
 export function subscribeCultivos(
   onData: (items: Cultivo[]) => void,
   onError: (message: string) => void,
+  accessScope?: AccessScope | null,
 ): Unsubscribe {
   if (!db) {
     onError('Firestore no está configurado.');
     return () => {};
   }
 
-  const q = query(collection(db, 'cultivos'), orderBy('id_cultivo', 'asc'));
+  const isAdminScope = !accessScope || accessScope.rol === 'Administrador';
+  const sysChunks = isAdminScope ? [] : chunkQueryIds(accessScope?.instalaciones_asignadas ?? []);
+  const culChunks = isAdminScope ? [] : chunkQueryIds(accessScope?.cultivos_asignados ?? []);
 
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      const items: Cultivo[] = snapshot.docs.map((docSnap) => {
-        const data = docSnap.data();
-        const estado: EstadoCultivo = isValidEnum(data.estado, ESTADOS_CULTIVO)
-          ? data.estado
-          : 'Inactivo';
-        return {
-          id: docSnap.id,
-          id_cultivo: String(data.id_cultivo ?? ''),
-          id_sistema: String(data.id_sistema ?? ''),
-          nombre_planta: String(data.nombre_planta ?? ''),
-          fecha_siembra: String(data.fecha_siembra ?? ''),
-          estado,
-        };
-      });
-      onData(items);
-    },
-    (error) => {
-      onError(`Error leyendo cultivos: ${error.message}`);
-    },
+  if (!isAdminScope && sysChunks.length === 0 && culChunks.length === 0) {
+    onData([]);
+    return () => {};
+  }
+
+  const firestore = db;
+  const queries = isAdminScope
+    ? [query(collection(firestore, 'cultivos'), orderBy('id_cultivo', 'asc'))]
+    : [
+        ...sysChunks.map((chunk) =>
+          query(collection(firestore, 'cultivos'), where('id_sistema', 'in', chunk)),
+        ),
+        ...culChunks.map((chunk) =>
+          query(collection(firestore, 'cultivos'), where('id_cultivo', 'in', chunk)),
+        ),
+      ];
+
+  const chunkResults = new Map<number, Cultivo[]>();
+  const emitMerged = () => {
+    const merged = new Map<string, Cultivo>();
+    for (const list of chunkResults.values()) {
+      for (const item of list) {
+        merged.set(item.id, item);
+      }
+    }
+    onData(Array.from(merged.values()).sort((a, b) => a.id_cultivo.localeCompare(b.id_cultivo)));
+  };
+
+  const unsubs = queries.map((q, chunkIdx) =>
+    onSnapshot(
+      q,
+      (snapshot) => {
+        const items: Cultivo[] = snapshot.docs.map((docSnap) => {
+          const data = docSnap.data();
+          const estado: EstadoCultivo = isValidEnum(data.estado, ESTADOS_CULTIVO)
+            ? data.estado
+            : 'Inactivo';
+          return {
+            id: docSnap.id,
+            id_cultivo: String(data.id_cultivo ?? ''),
+            id_sistema: String(data.id_sistema ?? ''),
+            nombre_planta: String(data.nombre_planta ?? ''),
+            fecha_siembra: String(data.fecha_siembra ?? ''),
+            estado,
+          };
+        });
+        chunkResults.set(chunkIdx, items);
+        emitMerged();
+      },
+      (error) => {
+        onError(`Error leyendo cultivos: ${error.message}`);
+      },
+    ),
   );
+
+  return () => {
+    unsubs.forEach((unsub) => unsub());
+  };
 }
 
 export async function createCultivo(
@@ -481,43 +576,75 @@ export async function deleteCultivo(
 export function subscribeSensores(
   onData: (items: Sensor[]) => void,
   onError: (message: string) => void,
+  accessScope?: AccessScope | null,
 ): Unsubscribe {
   if (!db) {
     onError('Firestore no está configurado.');
     return () => {};
   }
 
-  const q = query(collection(db, 'sensores'), orderBy('id_sensor', 'asc'));
+  const isAdminScope = !accessScope || accessScope.rol === 'Administrador';
+  const sysChunks = isAdminScope ? [] : chunkQueryIds(accessScope?.instalaciones_asignadas ?? []);
 
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      const items: Sensor[] = snapshot.docs.map((docSnap) => {
-        const data = docSnap.data();
-        const tipo: TipoVariable = isValidEnum(data.tipo_variable, TIPOS_VARIABLE)
-          ? data.tipo_variable
-          : 'caudal';
-        const estado: EstadoSensor = isValidEnum(data.estado, ESTADOS_SENSOR)
-          ? data.estado
-          : 'Inactivo';
-        return {
-          id: docSnap.id,
-          id_sensor: String(data.id_sensor ?? ''),
-          id_sistema: String(data.id_sistema ?? ''),
-          id_dispositivo: String(data.id_dispositivo ?? ''),
-          tipo_variable: tipo,
-          unidad: String(data.unidad ?? ''),
-          umbral_min: Number(data.umbral_min ?? 0),
-          umbral_max: Number(data.umbral_max ?? 0),
-          estado,
-        };
-      });
-      onData(items);
-    },
-    (error) => {
-      onError(`Error leyendo sensores: ${error.message}`);
-    },
+  if (!isAdminScope && sysChunks.length === 0) {
+    onData([]);
+    return () => {};
+  }
+
+  const firestore = db;
+  const queries = isAdminScope
+    ? [query(collection(firestore, 'sensores'), orderBy('id_sensor', 'asc'))]
+    : sysChunks.map((chunk) =>
+        query(collection(firestore, 'sensores'), where('id_sistema', 'in', chunk)),
+      );
+
+  const chunkResults = new Map<number, Sensor[]>();
+  const emitMerged = () => {
+    const merged = new Map<string, Sensor>();
+    for (const list of chunkResults.values()) {
+      for (const item of list) {
+        merged.set(item.id, item);
+      }
+    }
+    onData(Array.from(merged.values()).sort((a, b) => a.id_sensor.localeCompare(b.id_sensor)));
+  };
+
+  const unsubs = queries.map((q, chunkIdx) =>
+    onSnapshot(
+      q,
+      (snapshot) => {
+        const items: Sensor[] = snapshot.docs.map((docSnap) => {
+          const data = docSnap.data();
+          const tipo: TipoVariable = isValidEnum(data.tipo_variable, TIPOS_VARIABLE)
+            ? data.tipo_variable
+            : 'caudal';
+          const estado: EstadoSensor = isValidEnum(data.estado, ESTADOS_SENSOR)
+            ? data.estado
+            : 'Inactivo';
+          return {
+            id: docSnap.id,
+            id_sensor: String(data.id_sensor ?? ''),
+            id_sistema: String(data.id_sistema ?? ''),
+            id_dispositivo: String(data.id_dispositivo ?? ''),
+            tipo_variable: tipo,
+            unidad: String(data.unidad ?? ''),
+            umbral_min: Number(data.umbral_min ?? 0),
+            umbral_max: Number(data.umbral_max ?? 0),
+            estado,
+          };
+        });
+        chunkResults.set(chunkIdx, items);
+        emitMerged();
+      },
+      (error) => {
+        onError(`Error leyendo sensores: ${error.message}`);
+      },
+    ),
   );
+
+  return () => {
+    unsubs.forEach((unsub) => unsub());
+  };
 }
 
 function validateSensorThresholds(umbralMin: number, umbralMax: number): void {

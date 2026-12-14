@@ -91,6 +91,24 @@ service cloud.firestore {
       return hasRole('Administrador');
     }
 
+    function hasInstalacionAccess(idSistema) {
+      return isAdmin()
+        || (isAuthenticated()
+          && exists(/databases/$(database)/documents/usuarios/$(request.auth.uid))
+          && 'instalaciones_asignadas' in getUserProfile().data
+          && getUserProfile().data.instalaciones_asignadas is list
+          && idSistema in getUserProfile().data.instalaciones_asignadas);
+    }
+
+    function hasCultivoAccess(idCultivo) {
+      return isAdmin()
+        || (isAuthenticated()
+          && exists(/databases/$(database)/documents/usuarios/$(request.auth.uid))
+          && 'cultivos_asignados' in getUserProfile().data
+          && getUserProfile().data.cultivos_asignados is list
+          && idCultivo in getUserProfile().data.cultivos_asignados);
+    }
+
     function isValidRole(roleName) {
       return roleName in ['Administrador', 'Supervisor', 'Encargado de cultivo'];
     }
@@ -278,28 +296,39 @@ service cloud.firestore {
     // Collection Rules
     // ===============================================================
 
-    // Colección de perfiles de usuario (RBAC: menor privilegio en auto-registro)
+    // Colección de perfiles de usuario (RBAC: menor privilegio y asignaciones protegidas)
     match /usuarios/{userId} {
       allow read: if isAuthenticated() && (request.auth.uid == userId || isAdmin());
 
       allow create: if isAuthenticated()
         && request.auth.uid == userId
-        && hasRequiredFields(['uid', 'nombre', 'email', 'rol', 'fecha_creacion'])
-        && hasOnlyAllowedFields(['uid', 'nombre', 'email', 'rol', 'fecha_creacion'])
+        && hasRequiredFields(['uid', 'nombre', 'email', 'rol', 'fecha_creacion', 'instalaciones_asignadas', 'cultivos_asignados'])
+        && hasOnlyAllowedFields(['uid', 'nombre', 'email', 'rol', 'fecha_creacion', 'instalaciones_asignadas', 'cultivos_asignados'])
         && request.resource.data.uid == request.auth.uid
         && isValidNonEmptyString(request.resource.data.nombre, 2, 120)
         && isValidNonEmptyString(request.resource.data.email, 3, 254)
         && (!('email' in request.auth.token) || request.resource.data.email == request.auth.token.email)
         && request.resource.data.rol == 'Encargado de cultivo'
+        && request.resource.data.instalaciones_asignadas is list
+        && request.resource.data.instalaciones_asignadas.size() == 0
+        && request.resource.data.cultivos_asignados is list
+        && request.resource.data.cultivos_asignados.size() == 0
         && isValidNonEmptyString(request.resource.data.fecha_creacion, 1, 64);
 
-      // Solo Administrador puede modificar roles; un usuario propio no puede auto-escalar privilegios ni inyectar campos
-      allow update: if hasOnlyAllowedFields(['uid', 'nombre', 'email', 'rol', 'fecha_creacion'])
+      // Solo Administrador puede modificar roles o asignaciones; un usuario propio no puede auto-escalar privilegios
+      allow update: if hasOnlyAllowedFields(['uid', 'nombre', 'email', 'rol', 'fecha_creacion', 'instalaciones_asignadas', 'cultivos_asignados'])
         && isValidRole(request.resource.data.rol)
+        && (!('instalaciones_asignadas' in request.resource.data) || request.resource.data.instalaciones_asignadas is list)
+        && (!('cultivos_asignados' in request.resource.data) || request.resource.data.cultivos_asignados is list)
         && (isAdmin()
           || (isAuthenticated()
             && request.auth.uid == userId
-            && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['rol', 'uid'])));
+            && !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+              'rol',
+              'uid',
+              'instalaciones_asignadas',
+              'cultivos_asignados'
+            ])));
 
       allow delete: if isAdmin();
     }
@@ -322,23 +351,25 @@ service cloud.firestore {
       allow write: if isAdmin();
     }
 
-    // Módulo 2: Gestión de Instalaciones Aeropónicas
+    // Módulo 2: Gestión de Instalaciones Aeropónicas (lectura granular por asignación)
     match /instalaciones/{docId} {
-      allow read: if isAuthenticated();
+      allow read: if isAdmin() || hasInstalacionAccess(resource.data.id_sistema);
       allow create, update: if isAdmin() && isValidInstalacion(request.resource.data);
       allow delete: if isAdmin();
     }
 
-    // Módulo 2: Gestión de Cultivos
+    // Módulo 2: Gestión de Cultivos (lectura granular por instalación o cultivo asignado)
     match /cultivos/{docId} {
-      allow read: if isAuthenticated();
+      allow read: if isAdmin()
+        || hasInstalacionAccess(resource.data.id_sistema)
+        || hasCultivoAccess(resource.data.id_cultivo);
       allow create, update: if isAdmin() && isValidCultivo(request.resource.data);
       allow delete: if isAdmin();
     }
 
-    // Módulo 2: Gestión de Sensores y Umbrales por Dispositivo
+    // Módulo 2: Gestión de Sensores y Umbrales por Dispositivo (lectura granular por instalación)
     match /sensores/{docId} {
-      allow read: if isAuthenticated();
+      allow read: if isAdmin() || hasInstalacionAccess(resource.data.id_sistema);
       allow create, update: if isAdmin() && isValidSensor(request.resource.data);
       allow delete: if isAdmin();
     }
@@ -348,18 +379,20 @@ service cloud.firestore {
       allow write: if isAdmin();
     }
 
-    // Módulo 3: Telemetría IoT inmutable (escritura exclusiva desde backend con firma HMAC-SHA-256)
+    // Módulo 3: Telemetría IoT inmutable (escritura exclusiva desde backend; lectura granular por instalación)
     match /mediciones/{docId} {
-      allow read: if isAuthenticated();
+      allow read: if isAdmin() || hasInstalacionAccess(resource.data.id_sistema);
       allow create: if false;
       allow update, delete: if false;
     }
 
-    // Módulo 3: Alertas por superación de umbrales (creación exclusiva desde backend; Admin o Encargado pueden cambiar estado)
+    // Módulo 3: Alertas por superación de umbrales (creación exclusiva desde backend; lectura y resolución granular)
     match /alertas/{docId} {
-      allow read: if isAuthenticated();
+      allow read: if isAdmin() || hasInstalacionAccess(resource.data.id_sistema);
       allow create: if false;
-      allow update: if (isAdmin() || hasRole('Encargado de cultivo')) && isValidAlertaUpdate();
+      allow update: if (isAdmin()
+          || (hasRole('Encargado de cultivo') && hasInstalacionAccess(resource.data.id_sistema)))
+        && isValidAlertaUpdate();
       allow delete: if false;
     }
 

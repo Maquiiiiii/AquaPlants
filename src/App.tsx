@@ -78,13 +78,18 @@ export default function App() {
   }
 
   useEffect(() => {
+    if (!profile) {
+      setActiveAlertsCount(0);
+      return;
+    }
     const unsub = subscribeAlertas(
       null,
       (alertas) => setActiveAlertsCount(alertas.filter((a) => a.estado === 'Activa').length),
       () => {},
+      profile,
     );
     return () => unsub();
-  }, []);
+  }, [profile]);
 
   const userRole = profile?.rol;
   const isAdmin = userRole === 'Administrador';

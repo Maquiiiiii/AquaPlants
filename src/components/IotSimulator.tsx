@@ -135,10 +135,11 @@ export default function IotSimulator({ profile, userUid, userEmail }: IotSimulat
   const [resolvingAlertId, setResolvingAlertId] = useState<string | null>(null);
 
   useEffect(() => {
-    const unsubInst = subscribeInstalaciones(setInstalaciones, setStreamError);
-    const unsubSen = subscribeSensores(setSensores, setStreamError);
-    const unsubMed = subscribeMediciones(null, setMediciones, setStreamError);
-    const unsubAle = subscribeAlertas(null, setAlertas, setStreamError);
+    if (!profile) return;
+    const unsubInst = subscribeInstalaciones(setInstalaciones, setStreamError, profile);
+    const unsubSen = subscribeSensores(setSensores, setStreamError, profile);
+    const unsubMed = subscribeMediciones(null, setMediciones, setStreamError, profile);
+    const unsubAle = subscribeAlertas(null, setAlertas, setStreamError, profile);
 
     return () => {
       unsubInst();
@@ -146,7 +147,7 @@ export default function IotSimulator({ profile, userUid, userEmail }: IotSimulat
       unsubMed();
       unsubAle();
     };
-  }, []);
+  }, [profile]);
 
   const activeSistema =
     selectedSistema && instalaciones.some((i) => i.id_sistema === selectedSistema)

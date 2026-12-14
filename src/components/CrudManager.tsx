@@ -239,6 +239,7 @@ export default function CrudManager({ profile, userUid, userEmail }: CrudManager
   );
 
   useEffect(() => {
+    if (!profile) return;
     const unsubInst = subscribeInstalaciones(
       (items) => {
         setInstalaciones(items);
@@ -248,16 +249,17 @@ export default function CrudManager({ profile, userUid, userEmail }: CrudManager
         setSubscriptionError(err);
         setInitialLoading(false);
       },
+      profile,
     );
-    const unsubCult = subscribeCultivos(setCultivos, setSubscriptionError);
-    const unsubSen = subscribeSensores(setSensores, setSubscriptionError);
+    const unsubCult = subscribeCultivos(setCultivos, setSubscriptionError, profile);
+    const unsubSen = subscribeSensores(setSensores, setSubscriptionError, profile);
 
     return () => {
       unsubInst();
       unsubCult();
       unsubSen();
     };
-  }, []);
+  }, [profile]);
 
   // Cierre de drawer y modales con Escape
   useEffect(() => {

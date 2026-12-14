@@ -12,6 +12,8 @@ export interface UserProfile {
   email: string;
   rol: UserRole;
   fecha_creacion: string;
+  instalaciones_asignadas: string[];
+  cultivos_asignados: string[];
 }
 
 export type AuditAction =
