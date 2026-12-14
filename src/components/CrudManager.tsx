@@ -1272,13 +1272,29 @@ export default function CrudManager({ profile, userUid, userEmail }: CrudManager
               ? computeHarvestEstimate(matchedCrop, cultFechaSiembra)
               : null;
 
+            const cropSelectOptions = [
+              ...CROP_CATEGORIES.flatMap((category) =>
+                CROP_CATALOG.filter((item) => item.categoria === category).map((item) => ({
+                  value: item.nombre,
+                  label: item.nombre,
+                  group: category,
+                })),
+              ),
+              {
+                value: '__custom__',
+                label: 'Otro (personalizado)',
+                group: 'Personalizado',
+              },
+            ];
+
             return (
               <div className="space-y-2.5">
-                <select
+                <CustomSelect
                   id="cult-planta"
                   value={selectValue}
-                  onChange={(e) => {
-                    const val = e.target.value;
+                  placeholder="Selecciona una especie..."
+                  hasError={cultErrors.nombre_planta && !cultIsCustomCrop}
+                  onChange={(val) => {
                     if (val === '__custom__') {
                       setCultIsCustomCrop(true);
                       if (matchedCrop) setCultNombrePlanta('');
@@ -1288,20 +1304,8 @@ export default function CrudManager({ profile, userUid, userEmail }: CrudManager
                     }
                     setCultErrors((p) => ({ ...p, nombre_planta: false }));
                   }}
-                  className={inputClass(cultErrors.nombre_planta)}
-                >
-                  <option value="">Selecciona una especie...</option>
-                  {CROP_CATEGORIES.map((category) => (
-                    <optgroup key={category} label={category}>
-                      {CROP_CATALOG.filter((item) => item.categoria === category).map((item) => (
-                        <option key={item.nombre} value={item.nombre}>
-                          {item.nombre}
-                        </option>
-                      ))}
-                    </optgroup>
-                  ))}
-                  <option value="__custom__">Otro (personalizado)</option>
-                </select>
+                  options={cropSelectOptions}
+                />
 
                 {cultIsCustomCrop && (
                   <input

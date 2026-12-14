@@ -1731,22 +1731,19 @@ export default function DashboardMonitor({
                   >
                     Causa raíz (obligatoria)
                   </label>
-                  <select
+                  <CustomSelect
                     id="alert-causa-raiz"
                     value={resolveModalState.causaRaiz}
-                    onChange={(e) =>
+                    onChange={(nextVal) =>
                       setResolveModalState((prev) =>
-                        prev ? { ...prev, causaRaiz: e.target.value as CausaRaizAlerta } : null,
+                        prev ? { ...prev, causaRaiz: nextVal as CausaRaizAlerta } : null,
                       )
                     }
-                    className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-[#00753A] focus:outline-none"
-                  >
-                    {CAUSAS_RAIZ_ALERTA.map((causa) => (
-                      <option key={causa} value={causa}>
-                        {causa}
-                      </option>
-                    ))}
-                  </select>
+                    options={CAUSAS_RAIZ_ALERTA.map((causa) => ({
+                      value: causa,
+                      label: causa,
+                    }))}
+                  />
                 </div>
               )}
 
