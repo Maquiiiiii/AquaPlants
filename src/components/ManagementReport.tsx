@@ -55,7 +55,16 @@ import {
   measureServerClockOffsetMs,
 } from '../utils/connectionStatus';
 import { formatVariableLabel } from '../utils/formatters';
+import {
+  buildExecutiveSummaryLines,
+  computeCropTrafficLight,
+  computeDataReliability,
+  computeHistoricalVpdSummary,
+  computePeriodDeltas,
+  getPreviousPeriodBounds,
+} from '../utils/reportAnalytics';
 import CustomSelect from './CustomSelect';
+import ReportExecutiveSummary from './ReportExecutiveSummary';
 
 interface ManagementReportProps {
   profile: UserProfile | null;
@@ -288,6 +297,103 @@ export default function ManagementReport({
       return !Number.isNaN(ts) && ts >= periodBounds.startMs && ts <= periodBounds.endMs;
     });
   }, [alertas, filterSistema, periodBounds]);
+
+  const previousPeriodBounds = useMemo(
+    () => (periodBounds ? getPreviousPeriodBounds(periodBounds) : null),
+    [periodBounds],
+  );
+
+  const previousMediciones = useMemo(() => {
+    if (!previousPeriodBounds) return [] as Medicion[];
+    return mediciones.filter((m) => {
+      if (filterSistema !== 'Todas' && m.id_sistema !== filterSistema) return false;
+      const ts = Date.parse(m.timestamp);
+      return (
+        !Number.isNaN(ts) &&
+        ts >= previousPeriodBounds.startMs &&
+        ts < previousPeriodBounds.endMs
+      );
+    });
+  }, [mediciones, filterSistema, previousPeriodBounds]);
+
+  const previousAlertas = useMemo(() => {
+    if (!previousPeriodBounds) return [] as Alerta[];
+    return alertas.filter((a) => {
+      if (filterSistema !== 'Todas' && a.id_sistema !== filterSistema) return false;
+      const ts = Date.parse(a.timestamp);
+      return (
+        !Number.isNaN(ts) &&
+        ts >= previousPeriodBounds.startMs &&
+        ts < previousPeriodBounds.endMs
+      );
+    });
+  }, [alertas, filterSistema, previousPeriodBounds]);
+
+  const historicalVpdSummary = useMemo(
+    () =>
+      computeHistoricalVpdSummary(
+        filteredMediciones,
+        filteredSensores,
+        filteredCultivos,
+      ),
+    [filteredMediciones, filteredSensores, filteredCultivos],
+  );
+
+  const periodDeltas = useMemo(
+    () =>
+      computePeriodDeltas({
+        currentMediciones: filteredMediciones,
+        previousMediciones,
+        currentAlertas: filteredAlertas,
+        previousAlertas,
+        sensores: filteredSensores,
+      }),
+    [
+      filteredMediciones,
+      previousMediciones,
+      filteredAlertas,
+      previousAlertas,
+      filteredSensores,
+    ],
+  );
+
+  const cropTrafficLight = useMemo(
+    () =>
+      computeCropTrafficLight({
+        cultivos: filteredCultivos,
+        instalaciones: filteredInstalaciones,
+        sensores: filteredSensores,
+        mediciones: filteredMediciones,
+        alertas: filteredAlertas,
+        vpdSummary: historicalVpdSummary,
+        nowMs: clockTickMs + serverOffsetMs,
+      }),
+    [
+      filteredCultivos,
+      filteredInstalaciones,
+      filteredSensores,
+      filteredMediciones,
+      filteredAlertas,
+      historicalVpdSummary,
+      clockTickMs,
+      serverOffsetMs,
+    ],
+  );
+
+  const dataReliability = useMemo(
+    () => computeDataReliability(filteredMediciones, filteredInstalaciones),
+    [filteredMediciones, filteredInstalaciones],
+  );
+
+  const executiveSummaryLines = useMemo(
+    () =>
+      buildExecutiveSummaryLines({
+        deltas: periodDeltas,
+        trafficLight: cropTrafficLight,
+        reliability: dataReliability,
+      }),
+    [periodDeltas, cropTrafficLight, dataReliability],
+  );
 
   const complianceRows = useMemo(
     () =>
@@ -665,6 +771,15 @@ export default function ManagementReport({
         <p role="alert" className="rounded-2xl border-0 bg-[#FDF7F7] px-4 py-3 text-sm text-[#9E2A2B]">
           {streamError}
         </p>
+      )}
+
+      {!periodError && (
+        <ReportExecutiveSummary
+          summaryLines={executiveSummaryLines}
+          deltas={periodDeltas}
+          trafficLight={cropTrafficLight}
+          reliability={dataReliability}
+        />
       )}
 
       {/* 1. Resumen Operativo por Instalación */}
