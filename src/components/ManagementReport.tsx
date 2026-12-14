@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   CheckCircle2,
+  Download,
   FileText,
   Printer,
   RefreshCw,
@@ -39,10 +40,14 @@ import {
   type TipoVariable,
 } from '../types/domain';
 import {
+  calculateMttrByRootCause,
   calculateMttrStats,
   computeRootCauseDistribution,
   computeSystemComplianceRows,
+  getPeriodBounds,
+  type AnalyticsPeriod,
 } from '../utils/analytics';
+import { downloadCsv } from '../utils/csvExport';
 import {
   CLOCK_SYNC_INTERVAL_MS,
   CONNECTION_REFRESH_INTERVAL_MS,
@@ -50,6 +55,7 @@ import {
   measureServerClockOffsetMs,
 } from '../utils/connectionStatus';
 import { formatVariableLabel } from '../utils/formatters';
+import CustomSelect from './CustomSelect';
 
 interface ManagementReportProps {
   profile: UserProfile | null;
@@ -170,6 +176,15 @@ export default function ManagementReport({
   const [refreshing, setRefreshing] = useState(false);
   const [serverOffsetMs, setServerOffsetMs] = useState(0);
   const [clockTickMs, setClockTickMs] = useState(() => Date.now());
+  const [filterSistema, setFilterSistema] = useState<string>('Todas');
+  const [analyticsPeriod, setAnalyticsPeriod] = useState<AnalyticsPeriod>('7d');
+  const [customStartDate, setCustomStartDate] = useState(() => {
+    const d = new Date(Date.now() - 7 * 86_400_000);
+    return d.toISOString().slice(0, 10);
+  });
+  const [customEndDate, setCustomEndDate] = useState(() =>
+    new Date().toISOString().slice(0, 10),
+  );
 
   useEffect(() => {
     if (!profile) return;
@@ -215,42 +230,113 @@ export default function ManagementReport({
     };
   }, []);
 
-  const complianceRows = useMemo(
-    () => computeSystemComplianceRows(instalaciones, sensores, mediciones),
-    [instalaciones, sensores, mediciones],
+  const { periodBounds, periodError } = useMemo(() => {
+    try {
+      const bounds = getPeriodBounds(
+        analyticsPeriod,
+        customStartDate,
+        customEndDate,
+        clockTickMs + serverOffsetMs,
+      );
+      return { periodBounds: bounds, periodError: null as string | null };
+    } catch (err) {
+      return {
+        periodBounds: null,
+        periodError: err instanceof Error ? err.message : 'Rango de fechas inválido.',
+      };
+    }
+  }, [analyticsPeriod, customStartDate, customEndDate, clockTickMs, serverOffsetMs]);
+
+  const filteredInstalaciones = useMemo(
+    () =>
+      filterSistema === 'Todas'
+        ? instalaciones
+        : instalaciones.filter((i) => i.id_sistema === filterSistema),
+    [instalaciones, filterSistema],
   );
 
-  const mttrStats = useMemo(() => calculateMttrStats(alertas), [alertas]);
-  const rootCauseData = useMemo(() => computeRootCauseDistribution(alertas), [alertas]);
+  const filteredCultivos = useMemo(
+    () =>
+      filterSistema === 'Todas'
+        ? cultivos
+        : cultivos.filter((c) => c.id_sistema === filterSistema),
+    [cultivos, filterSistema],
+  );
+
+  const filteredSensores = useMemo(
+    () =>
+      filterSistema === 'Todas'
+        ? sensores
+        : sensores.filter((s) => s.id_sistema === filterSistema),
+    [sensores, filterSistema],
+  );
+
+  const filteredMediciones = useMemo(() => {
+    if (!periodBounds) return [] as Medicion[];
+    return mediciones.filter((m) => {
+      if (filterSistema !== 'Todas' && m.id_sistema !== filterSistema) return false;
+      const ts = Date.parse(m.timestamp);
+      return !Number.isNaN(ts) && ts >= periodBounds.startMs && ts <= periodBounds.endMs;
+    });
+  }, [mediciones, filterSistema, periodBounds]);
+
+  const filteredAlertas = useMemo(() => {
+    if (!periodBounds) return [] as Alerta[];
+    return alertas.filter((a) => {
+      if (filterSistema !== 'Todas' && a.id_sistema !== filterSistema) return false;
+      const ts = Date.parse(a.timestamp);
+      return !Number.isNaN(ts) && ts >= periodBounds.startMs && ts <= periodBounds.endMs;
+    });
+  }, [alertas, filterSistema, periodBounds]);
+
+  const complianceRows = useMemo(
+    () =>
+      computeSystemComplianceRows(
+        filteredInstalaciones,
+        filteredSensores,
+        filteredMediciones,
+      ),
+    [filteredInstalaciones, filteredSensores, filteredMediciones],
+  );
+
+  const mttrStats = useMemo(() => calculateMttrStats(filteredAlertas), [filteredAlertas]);
+  const mttrByRootCause = useMemo(
+    () => calculateMttrByRootCause(filteredAlertas),
+    [filteredAlertas],
+  );
+  const rootCauseData = useMemo(
+    () => computeRootCauseDistribution(filteredAlertas),
+    [filteredAlertas],
+  );
   const resolvedAlertsTrace = useMemo(
-    () => alertas.filter((a) => a.estado === 'Resuelta'),
-    [alertas],
+    () => filteredAlertas.filter((a) => a.estado === 'Resuelta'),
+    [filteredAlertas],
   );
   const alertHealthSummary = useMemo(() => {
-    const criticas = alertas.filter((a) => a.nivel === 'Crítica').length;
-    const advertencias = alertas.filter((a) => a.nivel === 'Advertencia').length;
-    const activas = alertas.filter((a) => a.estado === 'Activa').length;
-    const resueltas = alertas.filter((a) => a.estado === 'Resuelta').length;
+    const criticas = filteredAlertas.filter((a) => a.nivel === 'Crítica').length;
+    const advertencias = filteredAlertas.filter((a) => a.nivel === 'Advertencia').length;
+    const activas = filteredAlertas.filter((a) => a.estado === 'Activa').length;
+    const resueltas = filteredAlertas.filter((a) => a.estado === 'Resuelta').length;
     return { criticas, advertencias, activas, resueltas };
-  }, [alertas]);
+  }, [filteredAlertas]);
 
   useEffect(() => {
     let cancelled = false;
     async function verifyAll() {
-      if (mediciones.length === 0) {
+      if (filteredMediciones.length === 0) {
         if (!cancelled) setVerifiedCount(0);
         return;
       }
       if (profile?.rol !== 'Administrador') {
         if (!cancelled) {
           setVerifiedCount(
-            mediciones.filter((m) => /^[a-f0-9]{64}$/.test(m.hash_integridad)).length,
+            filteredMediciones.filter((m) => /^[a-f0-9]{64}$/.test(m.hash_integridad)).length,
           );
         }
         return;
       }
       try {
-        const ids = mediciones.slice(0, 200).map((m) => m.id);
+        const ids = filteredMediciones.slice(0, 200).map((m) => m.id);
         const results = await verifyTelemetrySignatures(ids);
         if (!cancelled) {
           setVerifiedCount(Object.values(results).filter(Boolean).length);
@@ -265,11 +351,11 @@ export default function ManagementReport({
     return () => {
       cancelled = true;
     };
-  }, [mediciones, profile?.rol]);
+  }, [filteredMediciones, profile?.rol]);
 
   const variableStats = useMemo<VariableStats[]>(() => {
     return TIPOS_VARIABLE.map((tv) => {
-      const items = mediciones.filter((m) => m.tipo_variable === tv);
+      const items = filteredMediciones.filter((m) => m.tipo_variable === tv);
       if (items.length === 0) {
         return {
           variable: tv,
@@ -297,20 +383,20 @@ export default function ManagementReport({
         fueraUmbral,
       };
     });
-  }, [mediciones]);
+  }, [filteredMediciones]);
 
   const alertSummary = useMemo(() => {
-    const total = alertas.length;
-    const activas = alertas.filter((a) => a.estado === 'Activa').length;
-    const resueltas = alertas.filter((a) => a.estado === 'Resuelta').length;
+    const total = filteredAlertas.length;
+    const activas = filteredAlertas.filter((a) => a.estado === 'Activa').length;
+    const resueltas = filteredAlertas.filter((a) => a.estado === 'Resuelta').length;
     const tasaResolucion = total > 0 ? Math.round((resueltas / total) * 100) : 100;
     return { total, activas, resueltas, tasaResolucion };
-  }, [alertas]);
+  }, [filteredAlertas]);
 
   const integrityRate = useMemo(() => {
-    if (mediciones.length === 0) return 100;
-    return Math.round((verifiedCount / mediciones.length) * 100);
-  }, [mediciones.length, verifiedCount]);
+    if (filteredMediciones.length === 0) return 100;
+    return Math.round((verifiedCount / filteredMediciones.length) * 100);
+  }, [filteredMediciones.length, verifiedCount]);
 
   const actionBreakdown = useMemo(() => {
     const counts: Record<string, number> = {};
@@ -336,11 +422,71 @@ export default function ManagementReport({
         email: profile?.email ?? userEmail,
         rol: profile?.rol ?? 'Encargado de cultivo',
         accion: 'GENERAR_INFORME_GESTION',
-        detalle: `Corte ejecutivo actualizado (${instalaciones.length} instalaciones, ${mediciones.length} lecturas)`,
+        detalle: `Corte ejecutivo actualizado (${filteredInstalaciones.length} instalaciones, ${filteredMediciones.length} lecturas)`,
       });
     } finally {
       setRefreshing(false);
     }
+  }
+
+  function handleExportMedicionesCsv() {
+    if (periodError || filteredMediciones.length === 0) return;
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const headers = [
+      'Fecha y hora',
+      'Código instalación',
+      'Sensor',
+      'Variable',
+      'Valor',
+      'Unidad',
+      'Estado conexión',
+      'Fuera de rango',
+    ];
+    const rows = filteredMediciones.map((m) => [
+      m.timestamp,
+      m.id_sistema,
+      m.id_sensor,
+      formatVariableLabel(m.tipo_variable),
+      m.valor,
+      formatUnit(m.unidad),
+      m.estado_conexion,
+      m.alerta ? 'Sí' : 'No',
+    ]);
+    downloadCsv(`aquaplants-mediciones-${todayStr}.csv`, headers, rows);
+  }
+
+  function handleExportAlertasCsv() {
+    if (periodError || filteredAlertas.length === 0) return;
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const headers = [
+      'Fecha alerta',
+      'Código instalación',
+      'Sensor',
+      'Variable',
+      'Criticidad',
+      'Estado',
+      'Valor registrado',
+      'Umbral superado',
+      'Causa raíz',
+      'Responsable',
+      'Fecha cierre',
+      'Acción correctiva',
+    ];
+    const rows = filteredAlertas.map((a) => [
+      a.timestamp,
+      a.id_sistema,
+      a.id_sensor,
+      formatVariableLabel(a.tipo_variable),
+      a.nivel,
+      a.estado,
+      a.valor_registrado,
+      a.umbral_superado,
+      a.causa_raiz ?? '',
+      a.resuelta_por ?? '',
+      a.resuelta_en ?? '',
+      a.accion_correctiva ?? '',
+    ]);
+    downloadCsv(`aquaplants-alertas-${todayStr}.csv`, headers, rows);
   }
 
   function handlePrint() {
@@ -400,6 +546,24 @@ export default function ManagementReport({
           </button>
           <button
             type="button"
+            disabled={Boolean(periodError) || filteredMediciones.length === 0}
+            onClick={handleExportMedicionesCsv}
+            className="print:hidden inline-flex items-center gap-2 rounded-full border-0 bg-[#F4F6F5] px-4 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-[#E2EFE6] hover:text-[#1B432C] disabled:cursor-not-allowed disabled:opacity-45"
+          >
+            <Download className="h-3.5 w-3.5" />
+            Exportar Mediciones (CSV)
+          </button>
+          <button
+            type="button"
+            disabled={Boolean(periodError) || filteredAlertas.length === 0}
+            onClick={handleExportAlertasCsv}
+            className="print:hidden inline-flex items-center gap-2 rounded-full border-0 bg-[#F4F6F5] px-4 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-[#E2EFE6] hover:text-[#1B432C] disabled:cursor-not-allowed disabled:opacity-45"
+          >
+            <Download className="h-3.5 w-3.5" />
+            Exportar Alertas (CSV)
+          </button>
+          <button
+            type="button"
             onClick={handlePrint}
             className="inline-flex items-center gap-2 rounded-full border-0 bg-[#00753A] px-4 py-2 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-[#00612F]"
           >
@@ -407,6 +571,94 @@ export default function ManagementReport({
             Exportar / Imprimir PDF
           </button>
         </div>
+      </div>
+
+      {/* Filtros unificados (CustomSelect) */}
+      <div className="no-print print:hidden space-y-3 rounded-3xl border-0 bg-white p-5 shadow-[0_2px_12px_rgba(15,23,42,0.03)]">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div>
+            <label
+              htmlFor="report-filter-sistema"
+              className="mb-1.5 block text-[11px] font-semibold tracking-wider text-slate-500 uppercase"
+            >
+              Instalación
+            </label>
+            <CustomSelect
+              id="report-filter-sistema"
+              value={filterSistema}
+              onChange={setFilterSistema}
+              options={[
+                { value: 'Todas', label: 'Todas las instalaciones' },
+                ...instalaciones.map((inst) => ({
+                  value: inst.id_sistema,
+                  code: inst.id_sistema,
+                  label: inst.nombre,
+                })),
+              ]}
+            />
+          </div>
+
+          <div>
+            <label
+              htmlFor="report-filter-periodo"
+              className="mb-1.5 block text-[11px] font-semibold tracking-wider text-slate-500 uppercase"
+            >
+              Período
+            </label>
+            <CustomSelect
+              id="report-filter-periodo"
+              value={analyticsPeriod}
+              onChange={(val) => setAnalyticsPeriod(val as AnalyticsPeriod)}
+              options={[
+                { value: '24h', label: 'Últimas 24 horas' },
+                { value: '7d', label: 'Últimos 7 días' },
+                { value: '30d', label: 'Últimos 30 días' },
+                { value: 'custom', label: 'Personalizado (máx. 90 días)' },
+              ]}
+            />
+          </div>
+
+          {analyticsPeriod === 'custom' && (
+            <>
+              <div>
+                <label
+                  htmlFor="report-custom-start"
+                  className="mb-1.5 block text-[11px] font-semibold tracking-wider text-slate-500 uppercase"
+                >
+                  Fecha inicio
+                </label>
+                <input
+                  id="report-custom-start"
+                  type="date"
+                  value={customStartDate}
+                  onChange={(e) => setCustomStartDate(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 bg-[#F4F6F5] px-3 py-2 text-sm text-slate-800 focus:border-[#00753A] focus:bg-white focus:outline-none"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="report-custom-end"
+                  className="mb-1.5 block text-[11px] font-semibold tracking-wider text-slate-500 uppercase"
+                >
+                  Fecha término
+                </label>
+                <input
+                  id="report-custom-end"
+                  type="date"
+                  value={customEndDate}
+                  onChange={(e) => setCustomEndDate(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 bg-[#F4F6F5] px-3 py-2 text-sm text-slate-800 focus:border-[#00753A] focus:bg-white focus:outline-none"
+                />
+              </div>
+            </>
+          )}
+        </div>
+
+        {periodError && (
+          <p role="alert" className="rounded-xl bg-[#FDF7F7] px-3.5 py-2 text-xs font-medium text-[#9E2A2B]">
+            {periodError}
+          </p>
+        )}
       </div>
 
       {streamError && (
@@ -434,17 +686,17 @@ export default function ManagementReport({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {instalaciones.length === 0 ? (
+              {filteredInstalaciones.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="px-4 py-6 text-center text-sm text-slate-500">
                     No hay instalaciones registradas.
                   </td>
                 </tr>
               ) : (
-                instalaciones.map((inst) => {
-                  const cultCount = cultivos.filter((c) => c.id_sistema === inst.id_sistema).length;
-                  const senCount = sensores.filter((s) => s.id_sistema === inst.id_sistema).length;
-                  const lastMed = mediciones.find((m) => m.id_sistema === inst.id_sistema);
+                filteredInstalaciones.map((inst) => {
+                  const cultCount = filteredCultivos.filter((c) => c.id_sistema === inst.id_sistema).length;
+                  const senCount = filteredSensores.filter((s) => s.id_sistema === inst.id_sistema).length;
+                  const lastMed = filteredMediciones.find((m) => m.id_sistema === inst.id_sistema);
                   const liveStatus = inferConnectionStatus(inst.ultima_comunicacion, {
                     nowMs: clockTickMs,
                     serverOffsetMs,
@@ -568,7 +820,7 @@ export default function ManagementReport({
 
         {/* Atención Prioritaria en Cultivos */}
         {(() => {
-          const activeAlerts = alertas.filter((a) => a.estado === 'Activa');
+          const activeAlerts = filteredAlertas.filter((a) => a.estado === 'Activa');
           if (activeAlerts.length === 0) {
             return (
               <div className="mt-4 flex items-center gap-2.5 rounded-2xl bg-[#E2EFE6]/60 px-4 py-3 text-xs font-medium text-[#1B432C]">
@@ -608,15 +860,15 @@ export default function ManagementReport({
               </h4>
               <div className="space-y-2.5">
                 {groupedAlerts.map(({ latest, count, values }) => {
-                  const inst = instalaciones.find((i) => i.id_sistema === latest.id_sistema);
+                  const inst = filteredInstalaciones.find((i) => i.id_sistema === latest.id_sistema);
                   const instName = inst?.nombre ?? latest.id_sistema;
-                  const sensorObj = sensores.find((s) => s.id_sensor === latest.id_sensor);
+                  const sensorObj = filteredSensores.find((s) => s.id_sensor === latest.id_sensor);
                   const rawUnit =
                     sensorObj?.unidad ??
                     UNIDAD_POR_VARIABLE[latest.tipo_variable as TipoVariable] ??
                     '';
                   const unit = formatUnit(rawUnit);
-                  const exposedCrops = cultivos
+                  const exposedCrops = filteredCultivos
                     .filter((c) => c.id_sistema === latest.id_sistema && c.estado === 'Activo')
                     .map((c) => c.nombre_planta);
                   const distinctValues = new Set(values.map((v) => v.toFixed(1)));
@@ -804,6 +1056,49 @@ export default function ManagementReport({
               <Bar dataKey="total" name="Alertas resueltas" fill="#1B432C" radius={[8, 8, 0, 0]} />
             </BarChart>
           </ResponsiveContainer>
+        </div>
+
+        {/* Desglose de MTTR por Causa Raíz */}
+        <div className="mt-6">
+          <h4 className="text-xs font-semibold tracking-wider text-slate-500 uppercase">
+            Desglose de MTTR por Causa Raíz (ordenado por promedio descendente)
+          </h4>
+          <div className="print-table-wrapper mt-3 overflow-x-auto">
+            <table className="w-full border-collapse text-left text-xs">
+              <thead>
+                <tr className="bg-slate-50/70 text-[11px] font-semibold tracking-wider text-slate-400 uppercase">
+                  <th className="px-4 py-2.5">Causa raíz</th>
+                  <th className="px-4 py-2.5 text-right">Alertas resueltas</th>
+                  <th className="px-4 py-2.5 text-right">Mediana</th>
+                  <th className="px-4 py-2.5 text-right">Promedio</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {mttrByRootCause.length === 0 ? (
+                  <tr>
+                    <td colSpan={4} className="px-4 py-5 text-center text-slate-500">
+                      No hay alertas resueltas en el período filtrado para calcular MTTR por causa raíz.
+                    </td>
+                  </tr>
+                ) : (
+                  mttrByRootCause.map((row) => (
+                    <tr key={row.causaRaiz} className="hover:bg-slate-50/70">
+                      <td className="px-4 py-2.5 font-medium text-slate-900">{row.causaRaiz}</td>
+                      <td className="px-4 py-2.5 text-right text-slate-700 tabular-nums">
+                        {row.count}
+                      </td>
+                      <td className="px-4 py-2.5 text-right text-slate-700 tabular-nums">
+                        {row.medianMinutes} min
+                      </td>
+                      <td className="px-4 py-2.5 text-right font-semibold text-[#1B432C] tabular-nums">
+                        {row.avgMinutes} min
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
         </div>
       </div>
 
