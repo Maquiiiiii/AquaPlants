@@ -18,6 +18,14 @@ import {
   encryptWithKeyRing,
   loadKeyRingFromEnv,
 } from './cryptoEngine.js';
+import {
+  DeviceConflictError,
+  DeviceScopeError,
+  createAuthenticateIotDeviceMiddleware,
+  provisionIotDevice,
+  revokeIotDevice,
+  type DeviceAuthenticatedRequest,
+} from './deviceAuthService.js';
 import { loadTelemetryHmacSecret } from './hmacEngine.js';
 import {
   ingestTelemetryBatch,
@@ -61,6 +69,7 @@ const ALL_AUTHENTICATED_ROLES: readonly UserRole[] = [
 const keyRing = loadKeyRingFromEnv(process.env);
 const telemetryHmacSecret = loadTelemetryHmacSecret(process.env);
 const auditHmacSecret = loadAuditHmacSecret(process.env);
+const authenticateIotDevice = createAuthenticateIotDeviceMiddleware(telemetryHmacSecret);
 initFirebaseAdmin();
 
 const app = express();
@@ -70,7 +79,7 @@ app.use(
   cors({
     origin: ALLOWED_ORIGINS.length === 1 ? ALLOWED_ORIGINS[0] : ALLOWED_ORIGINS,
     methods: ['GET', 'POST', 'PATCH', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-Device-Id', 'X-Device-Key'],
   }),
 );
 app.use(express.json({ limit: '256kb' }));
@@ -427,6 +436,136 @@ app.post(
       const message =
         error instanceof Error ? error.message : 'Error al procesar la ingesta de telemetría.';
       res.status(400).json({ error: message });
+    }
+  },
+);
+
+/**
+ * Ingesta de telemetría exclusiva para dispositivos IoT autenticados mediante X-Device-Id y X-Device-Key.
+ */
+app.post(
+  '/api/iot/telemetry/ingest',
+  authenticateIotDevice,
+  async (req: DeviceAuthenticatedRequest, res: Response) => {
+    try {
+      const device = req.iotDevice!;
+      const body = req.body as { measurements?: unknown };
+      if (
+        !Array.isArray(body?.measurements) ||
+        body.measurements.length === 0 ||
+        body.measurements.length > 100
+      ) {
+        res.status(400).json({
+          error: 'Se requiere "measurements" (arreglo de 1 a 100 mediciones).',
+        });
+        return;
+      }
+
+      const validated: IngestMeasurementInput[] = [];
+      for (const item of body.measurements) {
+        if (!item || typeof item !== 'object') {
+          res.status(400).json({ error: 'Cada medición debe ser un objeto válido.' });
+          return;
+        }
+        const candidate = item as Record<string, unknown>;
+        if (
+          typeof candidate.id_sensor !== 'string' ||
+          candidate.id_sensor.trim().length === 0 ||
+          typeof candidate.valor !== 'number' ||
+          !Number.isFinite(candidate.valor)
+        ) {
+          res.status(400).json({
+            error: 'Cada medición requiere "id_sensor" (texto) y "valor" (número finito).',
+          });
+          return;
+        }
+
+        validated.push({
+          id_sensor: candidate.id_sensor.trim(),
+          valor: candidate.valor,
+          timestamp: typeof candidate.timestamp === 'string' ? candidate.timestamp : undefined,
+          estado_conexion:
+            candidate.estado_conexion === 'Sincronizado Offline'
+              ? 'Sincronizado Offline'
+              : 'En línea',
+        });
+      }
+
+      const results = await ingestTelemetryBatch(validated, telemetryHmacSecret, {
+        id_dispositivo: device.id_dispositivo,
+        id_sistema: device.id_sistema,
+      });
+      res.status(201).json({ results });
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Error al procesar la ingesta IoT.';
+      const status = error instanceof DeviceScopeError ? 403 : 400;
+      res.status(status).json({ error: message });
+    }
+  },
+);
+
+/**
+ * Aprovisiona un nuevo dispositivo IoT y retorna su API Key en texto plano una sola vez (solo Administrador).
+ */
+app.post(
+  '/api/admin/devices',
+  requireRole(['Administrador']),
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const body = req.body as {
+        id_dispositivo?: unknown;
+        id_sistema?: unknown;
+        nombre?: unknown;
+      };
+      if (
+        typeof body?.id_dispositivo !== 'string' ||
+        typeof body?.id_sistema !== 'string' ||
+        typeof body?.nombre !== 'string'
+      ) {
+        res.status(400).json({
+          error: 'Se requieren "id_dispositivo", "id_sistema" y "nombre".',
+        });
+        return;
+      }
+
+      const provisioned = await provisionIotDevice(
+        req.authUser!,
+        {
+          id_dispositivo: body.id_dispositivo,
+          id_sistema: body.id_sistema,
+          nombre: body.nombre,
+        },
+        telemetryHmacSecret,
+        auditHmacSecret,
+      );
+      res.status(201).json(provisioned);
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Error al aprovisionar dispositivo IoT.';
+      const status = error instanceof DeviceConflictError ? 409 : 400;
+      res.status(status).json({ error: message });
+    }
+  },
+);
+
+/**
+ * Revoca las credenciales de un dispositivo IoT activo (solo Administrador).
+ */
+app.patch(
+  '/api/admin/devices/:id_dispositivo/revoke',
+  requireRole(['Administrador']),
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const idDispositivo =
+        typeof req.params.id_dispositivo === 'string' ? req.params.id_dispositivo : '';
+      const result = await revokeIotDevice(req.authUser!, idDispositivo, auditHmacSecret);
+      res.json(result);
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Error al revocar dispositivo IoT.';
+      const status = message.includes('no existe') ? 404 : 400;
+      res.status(status).json({ error: message });
     }
   },
 );

@@ -1,4 +1,5 @@
 import { getAdminFirestore } from './authMiddleware.js';
+import { assertSensorMatchesDeviceScope } from './deviceAuthService.js';
 import { validateTelemetryDomain } from './domainValidation.js';
 import {
   computeTelemetryHmac,
@@ -76,12 +77,18 @@ function evaluarUmbralSensor(
   return { umbralSuperado, nivel, mensaje };
 }
 
+export interface DeviceIngestScope {
+  id_dispositivo: string;
+  id_sistema: string;
+}
+
 /**
  * Procesa, firma con HMAC-SHA-256 y persiste un lote de mediciones IoT usando Firebase Admin SDK.
  */
 export async function ingestTelemetryBatch(
   items: IngestMeasurementInput[],
   hmacSecret: string,
+  deviceScope?: DeviceIngestScope,
 ): Promise<IngestItemResult[]> {
   const firestore = getAdminFirestore();
 
@@ -119,6 +126,10 @@ export async function ingestTelemetryBatch(
     const sensor = sensorCache.get(item.id_sensor.trim());
     if (!sensor) {
       throw new Error(`El sensor "${item.id_sensor}" no fue encontrado.`);
+    }
+
+    if (deviceScope) {
+      assertSensorMatchesDeviceScope(sensor, deviceScope);
     }
 
     const timestamp =
@@ -200,6 +211,14 @@ export async function ingestTelemetryBatch(
         estado_conexion: 'En línea',
       });
     }
+  }
+
+  if (deviceScope) {
+    const latestDeviceTs =
+      latestSystemTimestamp.get(deviceScope.id_sistema) ?? new Date().toISOString();
+    batch.update(firestore.collection('dispositivos').doc(deviceScope.id_dispositivo), {
+      ultima_comunicacion: latestDeviceTs,
+    });
   }
 
   await batch.commit();
