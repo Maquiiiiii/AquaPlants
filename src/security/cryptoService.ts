@@ -1,4 +1,5 @@
 import { auth } from '../firebase/config';
+import type { UserProfile, UserRole } from '../types/auth';
 
 const DEFAULT_CRYPTO_API_URL = 'http://localhost:4000';
 
@@ -51,7 +52,7 @@ async function getBearerToken(): Promise<string> {
 
 async function callCryptoApi<TResponse>(
   path: string,
-  options: { method: 'GET' | 'POST' | 'PUT' | 'DELETE'; body?: unknown },
+  options: { method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; body?: unknown },
 ): Promise<TResponse> {
   const token = await getBearerToken();
   const baseUrl = getCryptoApiBaseUrl();
@@ -314,6 +315,49 @@ export async function saveAdminSecurityPolicy(
   return callCryptoApi<AdminSecurityPolicy>('/api/admin/security-policy', {
     method: 'PUT',
     body: { max_intentos_fallidos, tiempo_bloqueo_minutos },
+  });
+}
+
+export async function fetchAdminUsers(): Promise<UserProfile[]> {
+  const response = await callCryptoApi<{ users: UserProfile[] }>('/api/admin/users', {
+    method: 'GET',
+  });
+  return response.users;
+}
+
+export async function updateAdminUserRole(
+  targetUid: string,
+  rol: UserRole,
+): Promise<{ uid: string; previousRol: UserRole; rol: UserRole; updatedBy: string }> {
+  return callCryptoApi<{
+    uid: string;
+    previousRol: UserRole;
+    rol: UserRole;
+    updatedBy: string;
+  }>(`/api/admin/users/${encodeURIComponent(targetUid)}/role`, {
+    method: 'PATCH',
+    body: { rol },
+  });
+}
+
+export async function updateAdminUserAssignments(
+  targetUid: string,
+  instalaciones_asignadas: string[],
+  cultivos_asignados: string[],
+): Promise<{
+  uid: string;
+  instalaciones_asignadas: string[];
+  cultivos_asignados: string[];
+  updatedBy: string;
+}> {
+  return callCryptoApi<{
+    uid: string;
+    instalaciones_asignadas: string[];
+    cultivos_asignados: string[];
+    updatedBy: string;
+  }>(`/api/admin/users/${encodeURIComponent(targetUid)}/assignments`, {
+    method: 'PATCH',
+    body: { instalaciones_asignadas, cultivos_asignados },
   });
 }
 

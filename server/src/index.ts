@@ -50,6 +50,7 @@ import {
   assignUserResourcesByAdmin,
   assignUserRoleByAdmin,
   isPayloadAllowedForUser,
+  listUsersForAdmin,
 } from './adminRoleService.js';
 import {
   checkAccountLoginStatus,
@@ -761,6 +762,24 @@ app.post(
     } catch (error) {
       const message =
         error instanceof Error ? error.message : 'Error al verificar firmas HMAC-SHA-256.';
+      res.status(500).json({ error: message });
+    }
+  },
+);
+
+/**
+ * Lista los usuarios registrados para gestión RBAC (exclusivo Administrador).
+ */
+app.get(
+  '/api/admin/users',
+  requireRole(['Administrador']),
+  async (_req: AuthenticatedRequest, res: Response) => {
+    try {
+      const users = await listUsersForAdmin();
+      res.json({ users });
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Error al listar los usuarios.';
       res.status(500).json({ error: message });
     }
   },

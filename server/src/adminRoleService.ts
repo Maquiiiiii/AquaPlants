@@ -44,13 +44,66 @@ export function validateRoleChangePolicy(input: RoleChangePolicyInput): UserRole
     input.targetCurrentRol === 'Administrador' &&
     input.nextRol !== 'Administrador';
 
-  if (isSelfDemotion && input.activeAdminCount <= 1) {
+  if (isSelfDemotion) {
     throw new Error(
-      'Operación bloqueada: no puedes degradar tu propio rol siendo el último Administrador activo.',
+      'Operación bloqueada: un Administrador no puede degradar su propio rol.',
     );
   }
 
   return input.nextRol;
+}
+
+export interface AdminUserListItem {
+  uid: string;
+  nombre: string;
+  email: string;
+  rol: UserRole;
+  instalaciones_asignadas: string[];
+  cultivos_asignados: string[];
+  fecha_creacion: string;
+}
+
+function normalizeIdList(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const unique = new Set<string>();
+  for (const item of raw) {
+    if (typeof item === 'string') {
+      const clean = item.trim();
+      if (clean.length > 0 && clean.length <= 100) {
+        unique.add(clean);
+      }
+    }
+  }
+  return Array.from(unique);
+}
+
+/**
+ * Proyecta únicamente los campos necesarios para la tabla RBAC, omitiendo metadatos internos.
+ */
+export function mapUserDocForAdmin(
+  docId: string,
+  data: Record<string, unknown>,
+): AdminUserListItem {
+  return {
+    uid: typeof data.uid === 'string' && data.uid.trim() ? data.uid.trim() : docId,
+    nombre: typeof data.nombre === 'string' && data.nombre.trim() ? data.nombre.trim() : 'Usuario',
+    email: typeof data.email === 'string' ? data.email.trim() : '',
+    rol: isAllowedUserRole(data.rol) ? data.rol : 'Encargado de cultivo',
+    instalaciones_asignadas: normalizeIdList(data.instalaciones_asignadas),
+    cultivos_asignados: normalizeIdList(data.cultivos_asignados),
+    fecha_creacion: typeof data.fecha_creacion === 'string' ? data.fecha_creacion : '',
+  };
+}
+
+/**
+ * Lista los usuarios registrados en `usuarios` para administración RBAC (exclusivo Administrador).
+ */
+export async function listUsersForAdmin(): Promise<AdminUserListItem[]> {
+  const firestore = getAdminFirestore();
+  const snap = await firestore.collection('usuarios').get();
+  return snap.docs
+    .map((docSnap) => mapUserDocForAdmin(docSnap.id, docSnap.data() ?? {}))
+    .sort((a, b) => a.email.localeCompare(b.email) || a.nombre.localeCompare(b.nombre));
 }
 
 export interface AssignUserRoleResult {

@@ -20,13 +20,21 @@ import {
 } from '../security/auditService';
 import {
   fetchAdminSecurityPolicy,
+  fetchAdminUsers,
   saveAdminSecurityPolicy,
+  updateAdminUserAssignments,
+  updateAdminUserRole,
   verifyAuditLogSignatures,
   verifyTelemetrySignatures,
 } from '../security/cryptoService';
 import { subscribeInstalaciones } from '../services/crudService';
 import { fetchMedicionesPage } from '../services/iotService';
-import type { AuditLogEntry, UserProfile } from '../types/auth';
+import {
+  USER_ROLES,
+  type AuditLogEntry,
+  type UserProfile,
+  type UserRole,
+} from '../types/auth';
 import type { Instalacion, Medicion } from '../types/domain';
 import { formatVariableLabel } from '../utils/formatters';
 import CustomSelect from './CustomSelect';
@@ -143,6 +151,17 @@ export default function SecurityAudit({ profile }: SecurityAuditProps) {
     text: string;
   } | null>(null);
 
+  const [usersList, setUsersList] = useState<UserProfile[]>([]);
+  const [usersLoading, setUsersLoading] = useState(false);
+  const [usersDrafts, setUsersDrafts] = useState<
+    Record<string, { rol: UserRole; instalaciones_asignadas: string[] }>
+  >({});
+  const [savingUserUid, setSavingUserUid] = useState<string | null>(null);
+  const [rbacFeedback, setRbacFeedback] = useState<{
+    type: 'ok' | 'error';
+    text: string;
+  } | null>(null);
+
   const [actionFilter, setActionFilter] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [currentPage, setCurrentPage] = useState<number>(1);
@@ -245,6 +264,98 @@ export default function SecurityAudit({ profile }: SecurityAuditProps) {
       cancelled = true;
     };
   }, [profile?.rol]);
+
+  const loadUsersForRbac = useCallback(async () => {
+    if (profile?.rol !== 'Administrador') return;
+    setUsersLoading(true);
+    try {
+      const users = await fetchAdminUsers();
+      setUsersList(users);
+      const nextDrafts: Record<string, { rol: UserRole; instalaciones_asignadas: string[] }> = {};
+      for (const u of users) {
+        nextDrafts[u.uid] = {
+          rol: u.rol,
+          instalaciones_asignadas: [...u.instalaciones_asignadas],
+        };
+      }
+      setUsersDrafts(nextDrafts);
+    } catch (err) {
+      setRbacFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Error al cargar listado de usuarios.',
+      });
+    } finally {
+      setUsersLoading(false);
+    }
+  }, [profile?.rol]);
+
+  useEffect(() => {
+    void loadUsersForRbac();
+  }, [loadUsersForRbac]);
+
+  function sameStringSet(a: readonly string[], b: readonly string[]): boolean {
+    if (a.length !== b.length) return false;
+    const setB = new Set(b);
+    return a.every((item) => setB.has(item));
+  }
+
+  function handleToggleUserInstallation(uid: string, idSistema: string) {
+    setRbacFeedback(null);
+    setUsersDrafts((prev) => {
+      const current = prev[uid];
+      if (!current) return prev;
+      const exists = current.instalaciones_asignadas.includes(idSistema);
+      const nextList = exists
+        ? current.instalaciones_asignadas.filter((id) => id !== idSistema)
+        : [...current.instalaciones_asignadas, idSistema];
+      return {
+        ...prev,
+        [uid]: {
+          ...current,
+          instalaciones_asignadas: nextList,
+        },
+      };
+    });
+  }
+
+  async function handleSaveUserRbac(userRow: UserProfile) {
+    const draft = usersDrafts[userRow.uid];
+    if (!draft) return;
+
+    const hasRoleChange = draft.rol !== userRow.rol;
+    const hasAssignmentsChange =
+      draft.rol === 'Encargado de cultivo' &&
+      !sameStringSet(draft.instalaciones_asignadas, userRow.instalaciones_asignadas);
+
+    if (!hasRoleChange && !hasAssignmentsChange) return;
+
+    setRbacFeedback(null);
+    setSavingUserUid(userRow.uid);
+    try {
+      if (hasRoleChange) {
+        await updateAdminUserRole(userRow.uid, draft.rol);
+      }
+      if (hasAssignmentsChange) {
+        await updateAdminUserAssignments(
+          userRow.uid,
+          draft.instalaciones_asignadas,
+          userRow.cultivos_asignados,
+        );
+      }
+      await loadUsersForRbac();
+      setRbacFeedback({
+        type: 'ok',
+        text: `Permisos actualizados para ${userRow.email || userRow.nombre}.`,
+      });
+    } catch (err) {
+      setRbacFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Error al actualizar permisos del usuario.',
+      });
+    } finally {
+      setSavingUserUid(null);
+    }
+  }
 
   async function handleSaveSecurityPolicy(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -511,6 +622,168 @@ export default function SecurityAudit({ profile }: SecurityAuditProps) {
             </p>
           )}
         </form>
+      )}
+
+      {profile?.rol === 'Administrador' && (
+        <div className="rounded-3xl border-0 bg-white p-6 shadow-[0_2px_12px_rgba(15,23,42,0.03)]">
+          <div className="mb-4 flex flex-col justify-between gap-2 sm:flex-row sm:items-center">
+            <div>
+              <h3 className="text-base font-semibold text-slate-900">
+                Gestión de Usuarios y Roles (RBAC)
+              </h3>
+              <p className="text-xs text-slate-500">
+                Asigna roles y delimita las instalaciones visibles para cada Encargado de cultivo
+              </p>
+            </div>
+            <span className="inline-flex self-start rounded-full bg-[#F4F6F5] px-3 py-1 text-xs font-semibold text-slate-700 tabular-nums sm:self-auto">
+              {usersList.length} {usersList.length === 1 ? 'usuario' : 'usuarios'}
+            </span>
+          </div>
+
+          {rbacFeedback && (
+            <p
+              role={rbacFeedback.type === 'error' ? 'alert' : 'status'}
+              className={`mb-4 rounded-2xl border-0 px-4 py-2.5 text-xs font-medium ${
+                rbacFeedback.type === 'ok'
+                  ? 'bg-[#E2EFE6] text-[#1B432C]'
+                  : 'bg-[#FDF7F7] text-[#9E2A2B]'
+              }`}
+            >
+              {rbacFeedback.text}
+            </p>
+          )}
+
+          {usersLoading && usersList.length === 0 ? (
+            <div className="space-y-2.5">
+              {[1, 2, 3].map((idx) => (
+                <div key={idx} className="h-12 animate-pulse rounded-2xl bg-slate-100" />
+              ))}
+            </div>
+          ) : usersList.length === 0 ? (
+            <p className="rounded-2xl border-0 bg-[#F4F6F5] px-4 py-6 text-center text-sm text-slate-500">
+              No hay usuarios registrados para administrar.
+            </p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-left text-xs">
+                <thead>
+                  <tr className="bg-slate-50/70 text-[11px] font-semibold tracking-wider text-slate-400 uppercase">
+                    <th className="px-4 py-3">Usuario</th>
+                    <th className="px-4 py-3">Rol</th>
+                    <th className="px-4 py-3">Instalaciones asignadas</th>
+                    <th className="px-4 py-3 text-right">Acción</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {usersList.map((u) => {
+                    const draft = usersDrafts[u.uid] ?? {
+                      rol: u.rol,
+                      instalaciones_asignadas: u.instalaciones_asignadas,
+                    };
+                    const isSelf = u.uid === profile.uid;
+                    const isSaving = savingUserUid === u.uid;
+                    const hasRoleChange = draft.rol !== u.rol;
+                    const hasAssignmentsChange =
+                      draft.rol === 'Encargado de cultivo' &&
+                      !sameStringSet(draft.instalaciones_asignadas, u.instalaciones_asignadas);
+                    const hasChanges = hasRoleChange || hasAssignmentsChange;
+
+                    return (
+                      <tr key={u.uid} className="align-top hover:bg-slate-50/70">
+                        <td className="px-4 py-3.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-sm font-semibold text-slate-900">
+                              {u.nombre}
+                            </span>
+                            {isSelf && (
+                              <span className="rounded-full bg-[#E2EFE6] px-2 py-0.5 text-[10px] font-semibold text-[#1B432C]">
+                                Tu cuenta
+                              </span>
+                            )}
+                          </div>
+                          <p className="mt-0.5 text-xs text-slate-500">{u.email}</p>
+                        </td>
+
+                        <td className="min-w-[210px] px-4 py-3.5">
+                          <CustomSelect
+                            value={draft.rol}
+                            disabled={isSelf || isSaving}
+                            onChange={(nextRol) => {
+                              setRbacFeedback(null);
+                              setUsersDrafts((prev) => ({
+                                ...prev,
+                                [u.uid]: {
+                                  ...(prev[u.uid] ?? draft),
+                                  rol: nextRol as UserRole,
+                                },
+                              }));
+                            }}
+                            options={USER_ROLES.map((r) => ({
+                              value: r,
+                              label: r,
+                            }))}
+                          />
+                        </td>
+
+                        <td className="px-4 py-3.5">
+                          {draft.rol === 'Encargado de cultivo' ? (
+                            instalaciones.length === 0 ? (
+                              <span className="text-xs text-slate-500">
+                                No hay instalaciones registradas.
+                              </span>
+                            ) : (
+                              <div className="flex flex-wrap gap-1.5">
+                                {instalaciones.map((inst) => {
+                                  const selected = draft.instalaciones_asignadas.includes(
+                                    inst.id_sistema,
+                                  );
+                                  return (
+                                    <button
+                                      key={inst.id_sistema}
+                                      type="button"
+                                      disabled={isSaving}
+                                      onClick={() =>
+                                        handleToggleUserInstallation(u.uid, inst.id_sistema)
+                                      }
+                                      className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-[11px] font-semibold transition-colors disabled:opacity-50 ${
+                                        selected
+                                          ? 'bg-[#E2EFE6] text-[#1B432C]'
+                                          : 'bg-[#F4F6F5] text-slate-600 hover:bg-slate-200/70'
+                                      }`}
+                                    >
+                                      {selected && <Check className="h-3 w-3 text-[#00753A]" />}
+                                      <span className="tabular-nums">{inst.id_sistema}</span>
+                                      <span className="font-normal opacity-80">· {inst.nombre}</span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            )
+                          ) : (
+                            <span className="inline-flex rounded-full bg-[#DCE7E1] px-3 py-1 text-xs font-semibold text-[#1D3B2C]">
+                              Acceso global
+                            </span>
+                          )}
+                        </td>
+
+                        <td className="whitespace-nowrap px-4 py-3.5 text-right">
+                          <button
+                            type="button"
+                            disabled={!hasChanges || savingUserUid !== null}
+                            onClick={() => void handleSaveUserRbac(u)}
+                            className="rounded-full bg-[#00753A] px-4 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#00612F] disabled:cursor-not-allowed disabled:opacity-40"
+                          >
+                            {isSaving ? 'Guardando...' : 'Guardar'}
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
       )}
 
       {/* BLOQUE 1: 4 TARJETAS KPI TONALES */}
