@@ -1,23 +1,15 @@
 import {
-  addDoc,
   collection,
-  deleteDoc,
-  doc,
-  getDoc,
-  getDocs,
   onSnapshot,
   orderBy,
   query,
-  setDoc,
-  updateDoc,
   where,
   type Unsubscribe,
 } from 'firebase/firestore';
 import { db } from '../firebase/config';
-import { logAuditEvent } from '../security/auditService';
 import {
+  callServerCrudApi,
   decryptSensitiveFields,
-  encryptSensitiveFields,
   sanitizeInput,
 } from '../security/cryptoService';
 import type { UserRole } from '../types/auth';
@@ -63,13 +55,6 @@ export function chunkQueryIds(ids: readonly string[], size = FIRESTORE_IN_LIMIT)
 
 const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 
-function requireFirestore() {
-  if (!db) {
-    throw new Error('Cloud Firestore no está configurado.');
-  }
-  return db;
-}
-
 function requireText(rawValue: string, fieldLabel: string): string {
   const clean = sanitizeInput(rawValue);
   if (clean.length === 0) {
@@ -80,53 +65,6 @@ function requireText(rawValue: string, fieldLabel: string): string {
 
 function isValidEnum<T extends string>(value: unknown, allowed: readonly T[]): value is T {
   return typeof value === 'string' && (allowed as readonly string[]).includes(value);
-}
-
-function generateDeviceToken(): string {
-  const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
-  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-  return `AQB-${hex}`;
-}
-
-async function assertUniqueCode(
-  collectionName: 'instalaciones' | 'cultivos' | 'sensores',
-  fieldName: 'id_sistema' | 'id_cultivo' | 'id_sensor',
-  codeValue: string,
-  excludeDocId?: string,
-): Promise<void> {
-  const firestore = requireFirestore();
-  const q = query(collection(firestore, collectionName), where(fieldName, '==', codeValue));
-  const snapshot = await getDocs(q);
-  const hasDuplicate = snapshot.docs.some((docSnap) => docSnap.id !== excludeDocId);
-  if (hasDuplicate) {
-    throw new Error(`El código "${codeValue}" ya existe en ${collectionName}.`);
-  }
-}
-
-async function assertSystemExists(idSistema: string): Promise<void> {
-  const firestore = requireFirestore();
-  const q = query(
-    collection(firestore, 'instalaciones'),
-    where('id_sistema', '==', idSistema),
-  );
-  const snapshot = await getDocs(q);
-  if (snapshot.empty) {
-    throw new Error(
-      `La instalación con id_sistema "${idSistema}" no existe en Firestore.`,
-    );
-  }
-}
-
-function mapFirestoreWriteError(error: unknown): Error {
-  if (error && typeof error === 'object' && 'code' in error) {
-    const code = String((error as { code: unknown }).code);
-    if (code === 'permission-denied') {
-      return new Error(
-        'Permiso denegado por Firestore Rules: solo el rol "Administrador" puede escribir.',
-      );
-    }
-  }
-  return error instanceof Error ? error : new Error('Error inesperado en operación CRUD.');
 }
 
 // ============================================================================
@@ -270,9 +208,8 @@ export function subscribeInstalaciones(
 
 export async function createInstalacion(
   input: InstalacionInput,
-  actor: CrudActor,
+  _actor: CrudActor,
 ): Promise<void> {
-  const firestore = requireFirestore();
   const idSistema = requireText(input.id_sistema, 'ID Sistema');
   const nombre = requireText(input.nombre, 'Nombre');
   const ubicacion = requireText(input.ubicacion, 'Ubicación');
@@ -280,46 +217,23 @@ export async function createInstalacion(
   if (!isValidEnum(input.estado_conexion, ESTADOS_CONEXION)) {
     throw new Error('Estado de conexión inválido.');
   }
-
   if (idSistema.includes('/')) {
     throw new Error('El ID Sistema no puede contener el carácter "/".');
   }
 
-  await assertUniqueCode('instalaciones', 'id_sistema', idSistema);
-
-  const rawToken = generateDeviceToken();
-  const { encrypted } = await encryptSensitiveFields([ubicacion, rawToken]);
-  const [ubicacionCifrada, tokenCifrado] = encrypted;
-  const ultimaComunicacion = new Date().toISOString();
-
-  try {
-    await setDoc(doc(firestore, 'instalaciones', idSistema), {
-      id_sistema: idSistema,
-      nombre,
-      ubicacion_cifrada: ubicacionCifrada,
-      token_dispositivo_cifrado: tokenCifrado,
-      estado_conexion: input.estado_conexion,
-      ultima_comunicacion: ultimaComunicacion,
-    });
-
-    await logAuditEvent({
-      uid: actor.uid,
-      email: actor.email,
-      rol: actor.rol,
-      accion: 'CREAR_INSTALACION',
-      detalle: `Instalación ${idSistema} (${nombre}) creada con ubicación y token cifrados AES-GCM`,
-    });
-  } catch (error) {
-    throw mapFirestoreWriteError(error);
-  }
+  await callServerCrudApi<{ id: string }>('POST', '/api/crud/instalaciones', {
+    id_sistema: idSistema,
+    nombre,
+    ubicacion,
+    estado_conexion: input.estado_conexion,
+  });
 }
 
 export async function updateInstalacion(
   docId: string,
   input: InstalacionInput,
-  actor: CrudActor,
+  _actor: CrudActor,
 ): Promise<void> {
-  const firestore = requireFirestore();
   const idSistema = requireText(input.id_sistema, 'ID Sistema');
   const nombre = requireText(input.nombre, 'Nombre');
   const ubicacion = requireText(input.ubicacion, 'Ubicación');
@@ -328,63 +242,27 @@ export async function updateInstalacion(
     throw new Error('Estado de conexión inválido.');
   }
 
-  await assertUniqueCode('instalaciones', 'id_sistema', idSistema, docId);
-
-  const docRef = doc(firestore, 'instalaciones', docId);
-  const existingSnap = await getDoc(docRef);
-  if (!existingSnap.exists()) {
-    throw new Error('La instalación que intentas actualizar no existe.');
-  }
-
-  const existingToken = String(existingSnap.data().token_dispositivo_cifrado ?? '');
-  const fieldsToEncrypt = existingToken ? [ubicacion] : [ubicacion, generateDeviceToken()];
-  const { encrypted } = await encryptSensitiveFields(fieldsToEncrypt);
-  const ubicacionCifrada = encrypted[0];
-  const tokenCifrado = existingToken || encrypted[1];
-  const ultimaComunicacion = new Date().toISOString();
-
-  try {
-    await updateDoc(docRef, {
+  await callServerCrudApi<{ id: string }>(
+    'PUT',
+    `/api/crud/instalaciones/${encodeURIComponent(docId)}`,
+    {
       id_sistema: idSistema,
       nombre,
-      ubicacion_cifrada: ubicacionCifrada,
-      token_dispositivo_cifrado: tokenCifrado,
+      ubicacion,
       estado_conexion: input.estado_conexion,
-      ultima_comunicacion: ultimaComunicacion,
-    });
-
-    await logAuditEvent({
-      uid: actor.uid,
-      email: actor.email,
-      rol: actor.rol,
-      accion: 'ACTUALIZAR_INSTALACION',
-      detalle: `Instalación ${idSistema} (${nombre}) actualizada`,
-    });
-  } catch (error) {
-    throw mapFirestoreWriteError(error);
-  }
+    },
+  );
 }
 
 export async function deleteInstalacion(
   docId: string,
-  idSistema: string,
-  actor: CrudActor,
+  _idSistema: string,
+  _actor: CrudActor,
 ): Promise<void> {
-  const firestore = requireFirestore();
-  const cleanId = sanitizeInput(idSistema) || docId;
-
-  try {
-    await deleteDoc(doc(firestore, 'instalaciones', docId));
-    await logAuditEvent({
-      uid: actor.uid,
-      email: actor.email,
-      rol: actor.rol,
-      accion: 'ELIMINAR_INSTALACION',
-      detalle: `Instalación ${cleanId} eliminada`,
-    });
-  } catch (error) {
-    throw mapFirestoreWriteError(error);
-  }
+  await callServerCrudApi<{ id: string }>(
+    'DELETE',
+    `/api/crud/instalaciones/${encodeURIComponent(docId)}`,
+  );
 }
 
 // ============================================================================
@@ -467,9 +345,8 @@ export function subscribeCultivos(
 
 export async function createCultivo(
   input: CultivoInput,
-  actor: CrudActor,
+  _actor: CrudActor,
 ): Promise<void> {
-  const firestore = requireFirestore();
   const idCultivo = requireText(input.id_cultivo, 'ID Cultivo');
   const idSistema = input.id_sistema.trim();
   const nombrePlanta = requireText(input.nombre_planta, 'Nombre de Planta');
@@ -482,38 +359,20 @@ export async function createCultivo(
     throw new Error('Estado de cultivo inválido.');
   }
 
-  await assertUniqueCode('cultivos', 'id_cultivo', idCultivo);
-  if (idSistema) {
-    await assertSystemExists(idSistema);
-  }
-
-  try {
-    await addDoc(collection(firestore, 'cultivos'), {
-      id_cultivo: idCultivo,
-      id_sistema: idSistema,
-      nombre_planta: nombrePlanta,
-      fecha_siembra: fechaSiembra,
-      estado: input.estado,
-    });
-
-    await logAuditEvent({
-      uid: actor.uid,
-      email: actor.email,
-      rol: actor.rol,
-      accion: 'CREAR_CULTIVO',
-      detalle: `Cultivo ${idCultivo} (${nombrePlanta}) asociado a ${idSistema}`,
-    });
-  } catch (error) {
-    throw mapFirestoreWriteError(error);
-  }
+  await callServerCrudApi<{ id: string }>('POST', '/api/crud/cultivos', {
+    id_cultivo: idCultivo,
+    id_sistema: idSistema,
+    nombre_planta: nombrePlanta,
+    fecha_siembra: fechaSiembra,
+    estado: input.estado,
+  });
 }
 
 export async function updateCultivo(
   docId: string,
   input: CultivoInput,
-  actor: CrudActor,
+  _actor: CrudActor,
 ): Promise<void> {
-  const firestore = requireFirestore();
   const idCultivo = requireText(input.id_cultivo, 'ID Cultivo');
   const idSistema = input.id_sistema.trim();
   const nombrePlanta = requireText(input.nombre_planta, 'Nombre de Planta');
@@ -526,52 +385,28 @@ export async function updateCultivo(
     throw new Error('Estado de cultivo inválido.');
   }
 
-  await assertUniqueCode('cultivos', 'id_cultivo', idCultivo, docId);
-  if (idSistema) {
-    await assertSystemExists(idSistema);
-  }
-
-  try {
-    await updateDoc(doc(firestore, 'cultivos', docId), {
+  await callServerCrudApi<{ id: string }>(
+    'PUT',
+    `/api/crud/cultivos/${encodeURIComponent(docId)}`,
+    {
       id_cultivo: idCultivo,
       id_sistema: idSistema,
       nombre_planta: nombrePlanta,
       fecha_siembra: fechaSiembra,
       estado: input.estado,
-    });
-
-    await logAuditEvent({
-      uid: actor.uid,
-      email: actor.email,
-      rol: actor.rol,
-      accion: 'ACTUALIZAR_CULTIVO',
-      detalle: `Cultivo ${idCultivo} (${nombrePlanta}) actualizado`,
-    });
-  } catch (error) {
-    throw mapFirestoreWriteError(error);
-  }
+    },
+  );
 }
 
 export async function deleteCultivo(
   docId: string,
-  idCultivo: string,
-  actor: CrudActor,
+  _idCultivo: string,
+  _actor: CrudActor,
 ): Promise<void> {
-  const firestore = requireFirestore();
-  const cleanId = sanitizeInput(idCultivo) || docId;
-
-  try {
-    await deleteDoc(doc(firestore, 'cultivos', docId));
-    await logAuditEvent({
-      uid: actor.uid,
-      email: actor.email,
-      rol: actor.rol,
-      accion: 'ELIMINAR_CULTIVO',
-      detalle: `Cultivo ${cleanId} eliminado`,
-    });
-  } catch (error) {
-    throw mapFirestoreWriteError(error);
-  }
+  await callServerCrudApi<{ id: string }>(
+    'DELETE',
+    `/api/crud/cultivos/${encodeURIComponent(docId)}`,
+  );
 }
 
 // ============================================================================
@@ -663,9 +498,8 @@ function validateSensorThresholds(umbralMin: number, umbralMax: number): void {
 
 export async function createSensor(
   input: SensorInput,
-  actor: CrudActor,
+  _actor: CrudActor,
 ): Promise<void> {
-  const firestore = requireFirestore();
   const idSensor = requireText(input.id_sensor, 'ID Sensor');
   const idSistema = input.id_sistema.trim();
   const idDispositivo = requireText(input.id_dispositivo, 'ID Dispositivo');
@@ -679,41 +513,23 @@ export async function createSensor(
   }
   validateSensorThresholds(input.umbral_min, input.umbral_max);
 
-  await assertUniqueCode('sensores', 'id_sensor', idSensor);
-  if (idSistema) {
-    await assertSystemExists(idSistema);
-  }
-
-  try {
-    await addDoc(collection(firestore, 'sensores'), {
-      id_sensor: idSensor,
-      id_sistema: idSistema,
-      id_dispositivo: idDispositivo,
-      tipo_variable: input.tipo_variable,
-      unidad,
-      umbral_min: input.umbral_min,
-      umbral_max: input.umbral_max,
-      estado: input.estado,
-    });
-
-    await logAuditEvent({
-      uid: actor.uid,
-      email: actor.email,
-      rol: actor.rol,
-      accion: 'CREAR_SENSOR',
-      detalle: `Sensor ${idSensor} (${input.tipo_variable}) asociado a ${idSistema}`,
-    });
-  } catch (error) {
-    throw mapFirestoreWriteError(error);
-  }
+  await callServerCrudApi<{ id: string }>('POST', '/api/crud/sensores', {
+    id_sensor: idSensor,
+    id_sistema: idSistema,
+    id_dispositivo: idDispositivo,
+    tipo_variable: input.tipo_variable,
+    unidad,
+    umbral_min: input.umbral_min,
+    umbral_max: input.umbral_max,
+    estado: input.estado,
+  });
 }
 
 export async function updateSensor(
   docId: string,
   input: SensorInput,
-  actor: CrudActor,
+  _actor: CrudActor,
 ): Promise<void> {
-  const firestore = requireFirestore();
   const idSensor = requireText(input.id_sensor, 'ID Sensor');
   const idSistema = input.id_sistema.trim();
   const idDispositivo = requireText(input.id_dispositivo, 'ID Dispositivo');
@@ -727,13 +543,10 @@ export async function updateSensor(
   }
   validateSensorThresholds(input.umbral_min, input.umbral_max);
 
-  await assertUniqueCode('sensores', 'id_sensor', idSensor, docId);
-  if (idSistema) {
-    await assertSystemExists(idSistema);
-  }
-
-  try {
-    await updateDoc(doc(firestore, 'sensores', docId), {
+  await callServerCrudApi<{ id: string }>(
+    'PUT',
+    `/api/crud/sensores/${encodeURIComponent(docId)}`,
+    {
       id_sensor: idSensor,
       id_sistema: idSistema,
       id_dispositivo: idDispositivo,
@@ -742,38 +555,17 @@ export async function updateSensor(
       umbral_min: input.umbral_min,
       umbral_max: input.umbral_max,
       estado: input.estado,
-    });
-
-    await logAuditEvent({
-      uid: actor.uid,
-      email: actor.email,
-      rol: actor.rol,
-      accion: 'ACTUALIZAR_SENSOR',
-      detalle: `Sensor ${idSensor} (${input.tipo_variable}) actualizado`,
-    });
-  } catch (error) {
-    throw mapFirestoreWriteError(error);
-  }
+    },
+  );
 }
 
 export async function deleteSensor(
   docId: string,
-  idSensor: string,
-  actor: CrudActor,
+  _idSensor: string,
+  _actor: CrudActor,
 ): Promise<void> {
-  const firestore = requireFirestore();
-  const cleanId = sanitizeInput(idSensor) || docId;
-
-  try {
-    await deleteDoc(doc(firestore, 'sensores', docId));
-    await logAuditEvent({
-      uid: actor.uid,
-      email: actor.email,
-      rol: actor.rol,
-      accion: 'ELIMINAR_SENSOR',
-      detalle: `Sensor ${cleanId} eliminado`,
-    });
-  } catch (error) {
-    throw mapFirestoreWriteError(error);
-  }
+  await callServerCrudApi<{ id: string }>(
+    'DELETE',
+    `/api/crud/sensores/${encodeURIComponent(docId)}`,
+  );
 }

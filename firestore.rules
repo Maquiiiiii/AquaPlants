@@ -388,30 +388,24 @@ service cloud.firestore {
       allow write: if isAdmin();
     }
 
-    // Módulo 2: Gestión de Instalaciones Aeropónicas (lectura granular por asignación; docId == id_sistema)
+    // Módulo 2: Gestión de Instalaciones Aeropónicas (lectura granular; escritura exclusiva vía backend transaccional)
     match /instalaciones/{docId} {
       allow read: if isAdmin() || hasInstalacionAccess(resource.data.id_sistema);
-      allow create: if isAdmin()
-        && docId == request.resource.data.id_sistema
-        && isValidInstalacion(request.resource.data);
-      allow update: if isAdmin() && isValidInstalacion(request.resource.data);
-      allow delete: if isAdmin();
+      allow create, update, delete: if false;
     }
 
-    // Módulo 2: Gestión de Cultivos (lectura granular por instalación o cultivo asignado)
+    // Módulo 2: Gestión de Cultivos (lectura granular; escritura exclusiva vía backend transaccional)
     match /cultivos/{docId} {
       allow read: if isAdmin()
         || hasInstalacionAccess(resource.data.id_sistema)
         || hasCultivoAccess(resource.data.id_cultivo);
-      allow create, update: if isAdmin() && isValidCultivo(request.resource.data);
-      allow delete: if isAdmin();
+      allow create, update, delete: if false;
     }
 
-    // Módulo 2: Gestión de Sensores y Umbrales por Dispositivo (lectura granular por instalación)
+    // Módulo 2: Gestión de Sensores y Umbrales por Dispositivo (lectura granular; escritura exclusiva vía backend transaccional)
     match /sensores/{docId} {
       allow read: if isAdmin() || hasInstalacionAccess(resource.data.id_sistema);
-      allow create, update: if isAdmin() && isValidSensor(request.resource.data);
-      allow delete: if isAdmin();
+      allow create, update, delete: if false;
     }
 
     // Dispositivos IoT: lectura exclusiva de Administrador, escritura exclusiva desde backend (protege api_key_hash)

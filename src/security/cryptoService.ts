@@ -51,7 +51,7 @@ async function getBearerToken(): Promise<string> {
 
 async function callCryptoApi<TResponse>(
   path: string,
-  options: { method: 'GET' | 'POST'; body?: unknown },
+  options: { method: 'GET' | 'POST' | 'PUT' | 'DELETE'; body?: unknown },
 ): Promise<TResponse> {
   const token = await getBearerToken();
   const baseUrl = getCryptoApiBaseUrl();
@@ -257,6 +257,14 @@ export async function reportAccountLoginSuccess(): Promise<void> {
     method: 'POST',
     body: {},
   });
+}
+
+export async function callServerCrudApi<TResponse>(
+  method: 'POST' | 'PUT' | 'DELETE',
+  path: string,
+  body?: unknown,
+): Promise<TResponse> {
+  return callCryptoApi<TResponse>(path, { method, body });
 }
 
 /**
