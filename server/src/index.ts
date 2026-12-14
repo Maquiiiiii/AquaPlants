@@ -120,6 +120,7 @@ app.get('/health', (_req, res: Response) => {
     ok: true,
     service: 'aquaplants-crypto-service',
     activeKeyVersion: keyRing.activeVersion,
+    serverTime: new Date().toISOString(),
   });
 });
 
