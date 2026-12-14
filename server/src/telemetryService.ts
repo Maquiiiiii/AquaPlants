@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { getAdminFirestore } from './authMiddleware.js';
 import { assertSensorMatchesDeviceScope } from './deviceAuthService.js';
 import { validateTelemetryDomain } from './domainValidation.js';
@@ -7,6 +8,8 @@ import {
   type TelemetryCanonicalPayload,
 } from './hmacEngine.js';
 
+export const FIRESTORE_BATCH_MAX_OPS = 500;
+
 export type EstadoMedicion = 'En línea' | 'Sincronizado Offline';
 export type NivelAlerta = 'Crítica' | 'Advertencia';
 
@@ -15,6 +18,7 @@ export interface IngestMeasurementInput {
   valor: number;
   timestamp?: string;
   estado_conexion?: EstadoMedicion;
+  client_event_id?: string;
 }
 
 interface SensorDoc {
@@ -48,6 +52,67 @@ export interface PersistedAlerta {
 export interface IngestItemResult {
   medicion: PersistedMedicion;
   alertaCreada: PersistedAlerta | null;
+  deduplicated?: boolean;
+}
+
+export interface IngestBatchMetrics {
+  elapsedMs: number;
+  avgMsPerReading: number;
+  inserted: number;
+  deduplicated: number;
+  alertsCreated: number;
+}
+
+export interface IngestBatchResponse {
+  results: IngestItemResult[];
+  metrics: IngestBatchMetrics;
+}
+
+export interface DeviceIngestScope {
+  id_dispositivo: string;
+  id_sistema: string;
+}
+
+export function deriveMedicionDocId(clientEventId: string): string {
+  const clean = clientEventId.trim();
+  const digest = crypto.createHash('sha256').update(clean, 'utf8').digest('hex').slice(0, 32);
+  return `evt_${digest}`;
+}
+
+export function deduplicateBatchByEventId<T extends { client_event_id?: string }>(
+  items: readonly T[],
+): { uniqueItems: T[]; duplicateIndices: Set<number> } {
+  const seen = new Set<string>();
+  const uniqueItems: T[] = [];
+  const duplicateIndices = new Set<number>();
+
+  items.forEach((item, idx) => {
+    const rawId = typeof item.client_event_id === 'string' ? item.client_event_id.trim() : '';
+    if (rawId.length > 0) {
+      if (seen.has(rawId)) {
+        duplicateIndices.add(idx);
+        return;
+      }
+      seen.add(rawId);
+    }
+    uniqueItems.push(item);
+  });
+
+  return { uniqueItems, duplicateIndices };
+}
+
+export function chunkWriteOperations<T>(
+  ops: readonly T[],
+  maxOpsPerBatch = FIRESTORE_BATCH_MAX_OPS,
+): T[][] {
+  if (maxOpsPerBatch < 1) {
+    throw new Error('maxOpsPerBatch debe ser >= 1.');
+  }
+  const chunks: T[][] = [];
+  for (let i = 0; i < ops.length; i += maxOpsPerBatch) {
+    chunks.push(ops.slice(i, i + maxOpsPerBatch));
+  }
+  return chunks;
 }
 
 function evaluarUmbralSensor(
@@ -77,35 +142,34 @@ function evaluarUmbralSensor(
   return { umbralSuperado, nivel, mensaje };
 }
 
-export interface DeviceIngestScope {
-  id_dispositivo: string;
-  id_sistema: string;
-}
+type WriteOp =
+  | { type: 'set'; ref: FirebaseFirestore.DocumentReference; data: Record<string, unknown> }
+  | { type: 'update'; ref: FirebaseFirestore.DocumentReference; data: Record<string, unknown> };
 
 /**
- * Procesa, firma con HMAC-SHA-256 y persiste un lote de mediciones IoT usando Firebase Admin SDK.
+ * Procesa, deduplica por `client_event_id`, firma con HMAC-SHA-256 y persiste en lotes `writeBatch` (≤ 500 ops).
  */
 export async function ingestTelemetryBatch(
   items: IngestMeasurementInput[],
   hmacSecret: string,
   deviceScope?: DeviceIngestScope,
-): Promise<IngestItemResult[]> {
+): Promise<IngestBatchResponse> {
+  const startMs = performance.now();
   const firestore = getAdminFirestore();
 
   const uniqueSensorCodes = Array.from(new Set(items.map((item) => item.id_sensor.trim())));
+  const sensorSnaps = await Promise.all(
+    uniqueSensorCodes.map((code) =>
+      firestore.collection('sensores').where('id_sensor', '==', code).limit(1).get(),
+    ),
+  );
+
   const sensorCache = new Map<string, SensorDoc>();
-
-  for (const code of uniqueSensorCodes) {
-    const snap = await firestore
-      .collection('sensores')
-      .where('id_sensor', '==', code)
-      .limit(1)
-      .get();
-
-    if (snap.empty) {
+  uniqueSensorCodes.forEach((code, idx) => {
+    const snap = sensorSnaps[idx];
+    if (!snap || snap.empty) {
       throw new Error(`El sensor "${code}" no existe en Firestore.`);
     }
-
     const data = snap.docs[0].data();
     sensorCache.set(code, {
       id_sensor: String(data.id_sensor ?? ''),
@@ -116,13 +180,61 @@ export async function ingestTelemetryBatch(
       umbral_min: Number(data.umbral_min ?? 0),
       umbral_max: Number(data.umbral_max ?? 0),
     });
+  });
+
+  // Pre-verificación de idempotencia en Firestore para items con client_event_id
+  const { duplicateIndices } = deduplicateBatchByEventId(items);
+  const idempotentRefs: Array<{
+    idx: number;
+    docId: string;
+    ref: FirebaseFirestore.DocumentReference;
+  }> = [];
+
+  items.forEach((item, idx) => {
+    if (duplicateIndices.has(idx)) return;
+    const rawEventId = typeof item.client_event_id === 'string' ? item.client_event_id.trim() : '';
+    if (rawEventId.length > 0) {
+      const docId = deriveMedicionDocId(rawEventId);
+      idempotentRefs.push({
+        idx,
+        docId,
+        ref: firestore.collection('mediciones').doc(docId),
+      });
+    }
+  });
+
+  const existingByIdx = new Map<number, PersistedMedicion>();
+  if (idempotentRefs.length > 0) {
+    const existingSnaps = await firestore.getAll(...idempotentRefs.map((entry) => entry.ref));
+    existingSnaps.forEach((snap, pos) => {
+      if (snap.exists) {
+        const data = snap.data() ?? {};
+        existingByIdx.set(idempotentRefs[pos].idx, {
+          id: snap.id,
+          id_sistema: String(data.id_sistema ?? ''),
+          id_dispositivo: String(data.id_dispositivo ?? ''),
+          id_sensor: String(data.id_sensor ?? ''),
+          tipo_variable: String(data.tipo_variable ?? ''),
+          valor: Number(data.valor ?? 0),
+          unidad: String(data.unidad ?? ''),
+          timestamp: String(data.timestamp ?? ''),
+          estado_conexion: String(data.estado_conexion ?? 'Sincronizado Offline'),
+          alerta: Boolean(data.alerta),
+          hash_integridad: String(data.hash_integridad ?? ''),
+        });
+      }
+    });
   }
 
-  const batch = firestore.batch();
+  const writeOps: WriteOp[] = [];
   const results: IngestItemResult[] = [];
   const latestSystemTimestamp = new Map<string, string>();
+  let inserted = 0;
+  let deduplicated = 0;
+  let alertsCreated = 0;
 
-  for (const item of items) {
+  for (let idx = 0; idx < items.length; idx += 1) {
+    const item = items[idx];
     const sensor = sensorCache.get(item.id_sensor.trim());
     if (!sensor) {
       throw new Error(`El sensor "${item.id_sensor}" no fue encontrado.`);
@@ -146,6 +258,29 @@ export async function ingestTelemetryBatch(
       timestamp,
     });
 
+    if (duplicateIndices.has(idx) || existingByIdx.has(idx)) {
+      deduplicated += 1;
+      const existingMed = existingByIdx.get(idx);
+      results.push({
+        medicion: existingMed ?? {
+          id: item.client_event_id ? deriveMedicionDocId(item.client_event_id) : 'dedup',
+          id_sistema: sensor.id_sistema,
+          id_dispositivo: sensor.id_dispositivo,
+          id_sensor: sensor.id_sensor,
+          tipo_variable: sensor.tipo_variable,
+          valor: item.valor,
+          unidad: sensor.unidad,
+          timestamp,
+          estado_conexion: estadoConexion,
+          alerta: false,
+          hash_integridad: '',
+        },
+        alertaCreada: null,
+        deduplicated: true,
+      });
+      continue;
+    }
+
     const evaluacion = evaluarUmbralSensor(sensor, item.valor);
     const alertaActiva = evaluacion !== null;
 
@@ -162,12 +297,18 @@ export async function ingestTelemetryBatch(
     };
 
     const hashIntegridad = computeTelemetryHmac(canonicalPayload, hmacSecret);
-    const medicionRef = firestore.collection('mediciones').doc();
+    const rawEventId = typeof item.client_event_id === 'string' ? item.client_event_id.trim() : '';
+    const medicionRef =
+      rawEventId.length > 0
+        ? firestore.collection('mediciones').doc(deriveMedicionDocId(rawEventId))
+        : firestore.collection('mediciones').doc();
+
     const medicionDoc = {
       ...canonicalPayload,
       hash_integridad: hashIntegridad,
     };
-    batch.set(medicionRef, medicionDoc);
+    writeOps.push({ type: 'set', ref: medicionRef, data: medicionDoc });
+    inserted += 1;
 
     let alertaCreada: PersistedAlerta | null = null;
     if (evaluacion) {
@@ -183,8 +324,9 @@ export async function ingestTelemetryBatch(
         estado: 'Activa' as const,
         timestamp,
       };
-      batch.set(alertaRef, alertaDoc);
+      writeOps.push({ type: 'set', ref: alertaRef, data: alertaDoc });
       alertaCreada = { id: alertaRef.id, ...alertaDoc };
+      alertsCreated += 1;
     }
 
     const prevTs = latestSystemTimestamp.get(sensor.id_sistema);
@@ -195,34 +337,66 @@ export async function ingestTelemetryBatch(
     results.push({
       medicion: { id: medicionRef.id, ...medicionDoc },
       alertaCreada,
+      deduplicated: false,
     });
   }
 
-  for (const [idSistema, timestamp] of latestSystemTimestamp.entries()) {
-    const instSnap = await firestore
-      .collection('instalaciones')
-      .where('id_sistema', '==', idSistema)
-      .limit(1)
-      .get();
+  if (inserted > 0) {
+    const sysEntries = Array.from(latestSystemTimestamp.entries());
+    const instSnaps = await Promise.all(
+      sysEntries.map(([idSistema]) =>
+        firestore.collection('instalaciones').where('id_sistema', '==', idSistema).limit(1).get(),
+      ),
+    );
+    sysEntries.forEach(([, ts], i) => {
+      const snap = instSnaps[i];
+      if (snap && !snap.empty) {
+        writeOps.push({
+          type: 'update',
+          ref: snap.docs[0].ref,
+          data: { ultima_comunicacion: ts, estado_conexion: 'En línea' },
+        });
+      }
+    });
 
-    if (!instSnap.empty) {
-      batch.update(instSnap.docs[0].ref, {
-        ultima_comunicacion: timestamp,
-        estado_conexion: 'En línea',
+    if (deviceScope) {
+      const latestDeviceTs =
+        latestSystemTimestamp.get(deviceScope.id_sistema) ?? new Date().toISOString();
+      writeOps.push({
+        type: 'update',
+        ref: firestore.collection('dispositivos').doc(deviceScope.id_dispositivo),
+        data: { ultima_comunicacion: latestDeviceTs },
       });
+    }
+
+    const opChunks = chunkWriteOperations(writeOps, FIRESTORE_BATCH_MAX_OPS);
+    for (const chunk of opChunks) {
+      const batch = firestore.batch();
+      for (const op of chunk) {
+        if (op.type === 'set') {
+          batch.set(op.ref, op.data);
+        } else {
+          batch.update(op.ref, op.data);
+        }
+      }
+      await batch.commit();
     }
   }
 
-  if (deviceScope) {
-    const latestDeviceTs =
-      latestSystemTimestamp.get(deviceScope.id_sistema) ?? new Date().toISOString();
-    batch.update(firestore.collection('dispositivos').doc(deviceScope.id_dispositivo), {
-      ultima_comunicacion: latestDeviceTs,
-    });
-  }
+  const elapsedMs = Number((performance.now() - startMs).toFixed(2));
+  const avgMsPerReading =
+    items.length > 0 ? Number((elapsedMs / items.length).toFixed(2)) : 0;
 
-  await batch.commit();
-  return results;
+  return {
+    results,
+    metrics: {
+      elapsedMs,
+      avgMsPerReading,
+      inserted,
+      deduplicated,
+      alertsCreated,
+    },
+  };
 }
 
 /**

@@ -441,11 +441,13 @@ app.post(
             candidate.estado_conexion === 'Sincronizado Offline'
               ? 'Sincronizado Offline'
               : 'En línea',
+          client_event_id:
+            typeof candidate.client_event_id === 'string' ? candidate.client_event_id : undefined,
         });
       }
 
-      const results = await ingestTelemetryBatch(validated, telemetryHmacSecret);
-      res.status(201).json({ results });
+      const batchResponse = await ingestTelemetryBatch(validated, telemetryHmacSecret);
+      res.status(201).json(batchResponse);
     } catch (error) {
       const message =
         error instanceof Error ? error.message : 'Error al procesar la ingesta de telemetría.';
@@ -502,14 +504,16 @@ app.post(
             candidate.estado_conexion === 'Sincronizado Offline'
               ? 'Sincronizado Offline'
               : 'En línea',
+          client_event_id:
+            typeof candidate.client_event_id === 'string' ? candidate.client_event_id : undefined,
         });
       }
 
-      const results = await ingestTelemetryBatch(validated, telemetryHmacSecret, {
+      const batchResponse = await ingestTelemetryBatch(validated, telemetryHmacSecret, {
         id_dispositivo: device.id_dispositivo,
         id_sistema: device.id_sistema,
       });
-      res.status(201).json({ results });
+      res.status(201).json(batchResponse);
     } catch (error) {
       const message =
         error instanceof Error ? error.message : 'Error al procesar la ingesta IoT.';
