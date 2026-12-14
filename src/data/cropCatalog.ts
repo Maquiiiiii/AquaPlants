@@ -1,8 +1,15 @@
+import type { TipoVariable } from '../types/domain';
+
 export type CropCategory =
   | 'Hojas verdes'
   | 'Aromáticas y hierbas'
   | 'Frutos'
   | 'Brotes y microgreens';
+
+export interface SuggestedThresholdRange {
+  min: number;
+  max: number;
+}
 
 export interface CropCatalogItem {
   nombre: string;
@@ -11,6 +18,7 @@ export interface CropCatalogItem {
   diasCosechaMax: number;
   fotoperiodoSugerido: string;
   temperaturaSugerida: string;
+  umbralesSugeridos: Partial<Record<TipoVariable, SuggestedThresholdRange>>;
 }
 
 export const CROP_CATEGORIES: readonly CropCategory[] = [
@@ -29,6 +37,13 @@ export const CROP_CATALOG: readonly CropCatalogItem[] = [
     diasCosechaMax: 45,
     fotoperiodoSugerido: '14–16 h/día',
     temperaturaSugerida: '18–22 °C',
+    umbralesSugeridos: {
+      temperatura: { min: 18, max: 22 },
+      humedad: { min: 55, max: 75 },
+      fotoperiodo: { min: 14, max: 16 },
+      nutrientes: { min: 560, max: 840 },
+      nivel_reservorio: { min: 25, max: 95 },
+    },
   },
   {
     nombre: 'Espinaca',
@@ -37,6 +52,13 @@ export const CROP_CATALOG: readonly CropCatalogItem[] = [
     diasCosechaMax: 42,
     fotoperiodoSugerido: '12–14 h/día',
     temperaturaSugerida: '16–20 °C',
+    umbralesSugeridos: {
+      temperatura: { min: 16, max: 20 },
+      humedad: { min: 55, max: 75 },
+      fotoperiodo: { min: 12, max: 14 },
+      nutrientes: { min: 900, max: 1300 },
+      nivel_reservorio: { min: 25, max: 95 },
+    },
   },
   {
     nombre: 'Rúcula',
@@ -45,6 +67,13 @@ export const CROP_CATALOG: readonly CropCatalogItem[] = [
     diasCosechaMax: 35,
     fotoperiodoSugerido: '12–14 h/día',
     temperaturaSugerida: '16–22 °C',
+    umbralesSugeridos: {
+      temperatura: { min: 16, max: 22 },
+      humedad: { min: 50, max: 70 },
+      fotoperiodo: { min: 12, max: 14 },
+      nutrientes: { min: 650, max: 1000 },
+      nivel_reservorio: { min: 25, max: 95 },
+    },
   },
   {
     nombre: 'Acelga',
@@ -53,6 +82,13 @@ export const CROP_CATALOG: readonly CropCatalogItem[] = [
     diasCosechaMax: 60,
     fotoperiodoSugerido: '12–14 h/día',
     temperaturaSugerida: '16–22 °C',
+    umbralesSugeridos: {
+      temperatura: { min: 16, max: 22 },
+      humedad: { min: 55, max: 75 },
+      fotoperiodo: { min: 12, max: 14 },
+      nutrientes: { min: 900, max: 1250 },
+      nivel_reservorio: { min: 25, max: 95 },
+    },
   },
   {
     nombre: 'Kale',
@@ -61,6 +97,13 @@ export const CROP_CATALOG: readonly CropCatalogItem[] = [
     diasCosechaMax: 65,
     fotoperiodoSugerido: '14–16 h/día',
     temperaturaSugerida: '15–21 °C',
+    umbralesSugeridos: {
+      temperatura: { min: 15, max: 21 },
+      humedad: { min: 55, max: 75 },
+      fotoperiodo: { min: 14, max: 16 },
+      nutrientes: { min: 950, max: 1350 },
+      nivel_reservorio: { min: 25, max: 95 },
+    },
   },
   {
     nombre: 'Berro',
@@ -69,6 +112,13 @@ export const CROP_CATALOG: readonly CropCatalogItem[] = [
     diasCosechaMax: 35,
     fotoperiodoSugerido: '12–14 h/día',
     temperaturaSugerida: '15–20 °C',
+    umbralesSugeridos: {
+      temperatura: { min: 15, max: 20 },
+      humedad: { min: 65, max: 85 },
+      fotoperiodo: { min: 12, max: 14 },
+      nutrientes: { min: 500, max: 850 },
+      nivel_reservorio: { min: 30, max: 95 },
+    },
   },
 
   // Aromáticas y hierbas
@@ -79,6 +129,13 @@ export const CROP_CATALOG: readonly CropCatalogItem[] = [
     diasCosechaMax: 45,
     fotoperiodoSugerido: '14–16 h/día',
     temperaturaSugerida: '20–26 °C',
+    umbralesSugeridos: {
+      temperatura: { min: 20, max: 26 },
+      humedad: { min: 50, max: 70 },
+      fotoperiodo: { min: 14, max: 16 },
+      nutrientes: { min: 700, max: 1120 },
+      nivel_reservorio: { min: 25, max: 95 },
+    },
   },
   {
     nombre: 'Cilantro',
@@ -87,6 +144,13 @@ export const CROP_CATALOG: readonly CropCatalogItem[] = [
     diasCosechaMax: 50,
     fotoperiodoSugerido: '12–14 h/día',
     temperaturaSugerida: '17–22 °C',
+    umbralesSugeridos: {
+      temperatura: { min: 17, max: 22 },
+      humedad: { min: 50, max: 70 },
+      fotoperiodo: { min: 12, max: 14 },
+      nutrientes: { min: 650, max: 1050 },
+      nivel_reservorio: { min: 25, max: 95 },
+    },
   },
   {
     nombre: 'Perejil',
@@ -95,6 +159,13 @@ export const CROP_CATALOG: readonly CropCatalogItem[] = [
     diasCosechaMax: 75,
     fotoperiodoSugerido: '12–14 h/día',
     temperaturaSugerida: '18–23 °C',
+    umbralesSugeridos: {
+      temperatura: { min: 18, max: 23 },
+      humedad: { min: 50, max: 70 },
+      fotoperiodo: { min: 12, max: 14 },
+      nutrientes: { min: 700, max: 1100 },
+      nivel_reservorio: { min: 25, max: 95 },
+    },
   },
   {
     nombre: 'Menta',
@@ -103,6 +174,13 @@ export const CROP_CATALOG: readonly CropCatalogItem[] = [
     diasCosechaMax: 55,
     fotoperiodoSugerido: '14–16 h/día',
     temperaturaSugerida: '18–24 °C',
+    umbralesSugeridos: {
+      temperatura: { min: 18, max: 24 },
+      humedad: { min: 55, max: 75 },
+      fotoperiodo: { min: 14, max: 16 },
+      nutrientes: { min: 850, max: 1250 },
+      nivel_reservorio: { min: 25, max: 95 },
+    },
   },
   {
     nombre: 'Romero',
@@ -111,6 +189,13 @@ export const CROP_CATALOG: readonly CropCatalogItem[] = [
     diasCosechaMax: 90,
     fotoperiodoSugerido: '14–16 h/día',
     temperaturaSugerida: '18–25 °C',
+    umbralesSugeridos: {
+      temperatura: { min: 18, max: 25 },
+      humedad: { min: 45, max: 65 },
+      fotoperiodo: { min: 14, max: 16 },
+      nutrientes: { min: 700, max: 1100 },
+      nivel_reservorio: { min: 25, max: 95 },
+    },
   },
   {
     nombre: 'Orégano',
@@ -119,6 +204,13 @@ export const CROP_CATALOG: readonly CropCatalogItem[] = [
     diasCosechaMax: 65,
     fotoperiodoSugerido: '14–16 h/día',
     temperaturaSugerida: '18–25 °C',
+    umbralesSugeridos: {
+      temperatura: { min: 18, max: 25 },
+      humedad: { min: 45, max: 65 },
+      fotoperiodo: { min: 14, max: 16 },
+      nutrientes: { min: 700, max: 1050 },
+      nivel_reservorio: { min: 25, max: 95 },
+    },
   },
   {
     nombre: 'Ciboulette',
@@ -127,6 +219,13 @@ export const CROP_CATALOG: readonly CropCatalogItem[] = [
     diasCosechaMax: 60,
     fotoperiodoSugerido: '12–14 h/día',
     temperaturaSugerida: '16–22 °C',
+    umbralesSugeridos: {
+      temperatura: { min: 16, max: 22 },
+      humedad: { min: 50, max: 70 },
+      fotoperiodo: { min: 12, max: 14 },
+      nutrientes: { min: 750, max: 1150 },
+      nivel_reservorio: { min: 25, max: 95 },
+    },
   },
 
   // Frutos
@@ -137,6 +236,13 @@ export const CROP_CATALOG: readonly CropCatalogItem[] = [
     diasCosechaMax: 80,
     fotoperiodoSugerido: '14–18 h/día',
     temperaturaSugerida: '20–26 °C',
+    umbralesSugeridos: {
+      temperatura: { min: 20, max: 26 },
+      humedad: { min: 55, max: 75 },
+      fotoperiodo: { min: 14, max: 18 },
+      nutrientes: { min: 1400, max: 2100 },
+      nivel_reservorio: { min: 30, max: 95 },
+    },
   },
   {
     nombre: 'Tomate bola',
@@ -145,6 +251,13 @@ export const CROP_CATALOG: readonly CropCatalogItem[] = [
     diasCosechaMax: 95,
     fotoperiodoSugerido: '14–18 h/día',
     temperaturaSugerida: '20–26 °C',
+    umbralesSugeridos: {
+      temperatura: { min: 20, max: 26 },
+      humedad: { min: 55, max: 75 },
+      fotoperiodo: { min: 14, max: 18 },
+      nutrientes: { min: 1500, max: 2200 },
+      nivel_reservorio: { min: 30, max: 95 },
+    },
   },
   {
     nombre: 'Frutilla',
@@ -153,6 +266,13 @@ export const CROP_CATALOG: readonly CropCatalogItem[] = [
     diasCosechaMax: 85,
     fotoperiodoSugerido: '12–16 h/día',
     temperaturaSugerida: '16–22 °C',
+    umbralesSugeridos: {
+      temperatura: { min: 16, max: 22 },
+      humedad: { min: 60, max: 75 },
+      fotoperiodo: { min: 12, max: 16 },
+      nutrientes: { min: 900, max: 1400 },
+      nivel_reservorio: { min: 25, max: 95 },
+    },
   },
   {
     nombre: 'Pimiento',
@@ -161,6 +281,13 @@ export const CROP_CATALOG: readonly CropCatalogItem[] = [
     diasCosechaMax: 90,
     fotoperiodoSugerido: '14–16 h/día',
     temperaturaSugerida: '21–27 °C',
+    umbralesSugeridos: {
+      temperatura: { min: 21, max: 27 },
+      humedad: { min: 60, max: 75 },
+      fotoperiodo: { min: 14, max: 16 },
+      nutrientes: { min: 1200, max: 1800 },
+      nivel_reservorio: { min: 30, max: 95 },
+    },
   },
   {
     nombre: 'Pepino',
@@ -169,6 +296,13 @@ export const CROP_CATALOG: readonly CropCatalogItem[] = [
     diasCosechaMax: 65,
     fotoperiodoSugerido: '14–16 h/día',
     temperaturaSugerida: '21–26 °C',
+    umbralesSugeridos: {
+      temperatura: { min: 21, max: 26 },
+      humedad: { min: 60, max: 80 },
+      fotoperiodo: { min: 14, max: 16 },
+      nutrientes: { min: 1100, max: 1650 },
+      nivel_reservorio: { min: 30, max: 95 },
+    },
   },
 
   // Brotes y microgreens
@@ -179,6 +313,13 @@ export const CROP_CATALOG: readonly CropCatalogItem[] = [
     diasCosechaMax: 12,
     fotoperiodoSugerido: '12–14 h/día',
     temperaturaSugerida: '18–22 °C',
+    umbralesSugeridos: {
+      temperatura: { min: 18, max: 22 },
+      humedad: { min: 60, max: 80 },
+      fotoperiodo: { min: 12, max: 14 },
+      nutrientes: { min: 250, max: 550 },
+      nivel_reservorio: { min: 25, max: 95 },
+    },
   },
   {
     nombre: 'Brotes de brócoli',
@@ -187,6 +328,13 @@ export const CROP_CATALOG: readonly CropCatalogItem[] = [
     diasCosechaMax: 14,
     fotoperiodoSugerido: '12–14 h/día',
     temperaturaSugerida: '18–22 °C',
+    umbralesSugeridos: {
+      temperatura: { min: 18, max: 22 },
+      humedad: { min: 60, max: 80 },
+      fotoperiodo: { min: 12, max: 14 },
+      nutrientes: { min: 250, max: 550 },
+      nivel_reservorio: { min: 25, max: 95 },
+    },
   },
   {
     nombre: 'Brotes de girasol',
@@ -195,6 +343,13 @@ export const CROP_CATALOG: readonly CropCatalogItem[] = [
     diasCosechaMax: 12,
     fotoperiodoSugerido: '12–14 h/día',
     temperaturaSugerida: '19–23 °C',
+    umbralesSugeridos: {
+      temperatura: { min: 19, max: 23 },
+      humedad: { min: 60, max: 80 },
+      fotoperiodo: { min: 12, max: 14 },
+      nutrientes: { min: 300, max: 600 },
+      nivel_reservorio: { min: 25, max: 95 },
+    },
   },
 ];
 

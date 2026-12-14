@@ -1386,6 +1386,67 @@ export default function CrudManager({ profile, userUid, userEmail }: CrudManager
     );
   }
 
+  function getSuggestedThresholdsForSensor(
+    targetIdSistema: string,
+    variable: TipoVariable,
+    source?: 'new-inst' | 'detail-inst',
+  ): { especie: string; min: number; max: number } | null {
+    const candidateNames: string[] = [];
+
+    if (source === 'new-inst') {
+      const activeDraft = initialCultivos.find((c) => c.estado !== 'Inactivo');
+      const fallbackDraft = activeDraft ?? initialCultivos[0];
+      if (fallbackDraft?.nombre_planta) {
+        candidateNames.push(fallbackDraft.nombre_planta);
+      }
+    } else if (targetIdSistema.trim()) {
+      const sysCrops = cultivos.filter((c) => c.id_sistema === targetIdSistema.trim());
+      const activeCrop = sysCrops.find((c) => c.estado !== 'Inactivo') ?? sysCrops[0];
+      if (activeCrop?.nombre_planta) {
+        candidateNames.push(activeCrop.nombre_planta);
+      }
+    }
+
+    for (const plantName of candidateNames) {
+      const catalogCrop = findCropByName(plantName);
+      const suggested = catalogCrop?.umbralesSugeridos[variable];
+      if (catalogCrop && suggested) {
+        return {
+          especie: catalogCrop.nombre,
+          min: suggested.min,
+          max: suggested.max,
+        };
+      }
+    }
+
+    return null;
+  }
+
+  function renderSuggestedThresholdsButton(
+    targetIdSistema: string,
+    source?: 'new-inst' | 'detail-inst',
+  ) {
+    const suggestion = getSuggestedThresholdsForSensor(targetIdSistema, senTipoVariable, source);
+    if (!suggestion) return null;
+
+    return (
+      <div className="flex justify-start">
+        <button
+          type="button"
+          onClick={() => {
+            setSenUmbralMin(String(suggestion.min));
+            setSenUmbralMax(String(suggestion.max));
+            setSenErrors((p) => ({ ...p, umbral_min: false, umbral_max: false }));
+          }}
+          className="inline-flex items-center gap-1.5 rounded-full bg-[#E2EFE6] px-3 py-1.5 text-xs font-semibold text-[#1B432C] transition-colors hover:bg-[#D2E6D8]"
+        >
+          <Sprout className="h-3.5 w-3.5 text-[#00753A]" />
+          <span>Aplicar umbrales sugeridos ({suggestion.especie})</span>
+        </button>
+      </div>
+    );
+  }
+
   function renderSensorFormFields(lockedInstalacionLabel?: string) {
     return (
       <>
@@ -1483,6 +1544,15 @@ export default function CrudManager({ profile, userUid, userEmail }: CrudManager
             />
           </div>
         </div>
+
+        {renderSuggestedThresholdsButton(
+          subModal?.source === 'detail-inst' && detailInst
+            ? detailInst.id_sistema
+            : subModal?.source === 'new-inst'
+              ? instIdSistema
+              : senIdSistema,
+          subModal?.source,
+        )}
 
         <div>
           <label htmlFor="sen-estado" className={LABEL_CLASS}>
@@ -2488,6 +2558,8 @@ export default function CrudManager({ profile, userUid, userEmail }: CrudManager
                     />
                   </div>
                 </div>
+
+                {renderSuggestedThresholdsButton(senIdSistema)}
 
                 <div>
                   <label htmlFor="sen-estado" className={LABEL_CLASS}>
