@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { AlertCircle, Check, ChevronDown, ChevronUp } from 'lucide-react';
+import { Activity, AlertCircle, Check, ChevronDown, ChevronUp } from 'lucide-react';
 import {
   UNIDAD_POR_VARIABLE,
   type Alerta,
@@ -21,6 +21,11 @@ export interface ActiveAlertRowProps {
   timestampExact: string;
   canResolve: boolean;
   onResolve: (alerta: Alerta) => void;
+  onViewTrend?: (
+    alerta: Alerta,
+    firstTimestamp?: string,
+    lastTimestamp?: string,
+  ) => void;
 }
 
 function formatUnit(unidad: string): string {
@@ -45,6 +50,7 @@ export default function ActiveAlertRow({
   timestampExact,
   canResolve,
   onResolve,
+  onViewTrend,
 }: ActiveAlertRowProps) {
   const [showImpact, setShowImpact] = useState(false);
 
@@ -100,19 +106,33 @@ export default function ActiveAlertRow({
       ? 'bg-[#FAD5CE] text-[#5C1D16]'
       : 'bg-[#F3E5D8] text-[#5C3419]';
 
-  const resolveControl = canResolve ? (
-    <button
-      type="button"
-      onClick={() => onResolve(alerta)}
-      className="inline-flex min-h-9 items-center justify-center gap-1.5 whitespace-nowrap rounded-full bg-white px-3.5 py-1.5 text-xs font-semibold text-[#00753A] shadow-2xs transition-colors duration-200 hover:bg-[#00753A] hover:text-white"
-    >
-      <Check className="h-3.5 w-3.5" />
-      Resolver
-    </button>
-  ) : (
-    <span className="inline-flex rounded-full bg-[#F4F6F5] px-3 py-1 text-xs font-medium text-slate-500">
-      Atención por encargado
-    </span>
+  const actionControls = (
+    <div className="flex flex-wrap items-center justify-end gap-1.5">
+      {onViewTrend && (
+        <button
+          type="button"
+          onClick={() => onViewTrend(alerta)}
+          className="inline-flex min-h-9 items-center justify-center gap-1 whitespace-nowrap rounded-full bg-[#E2EFE6] px-3 py-1.5 text-xs font-semibold text-[#1B432C] transition-colors duration-200 hover:bg-[#00753A] hover:text-white"
+        >
+          <Activity className="h-3.5 w-3.5" />
+          Ver tendencia
+        </button>
+      )}
+      {canResolve ? (
+        <button
+          type="button"
+          onClick={() => onResolve(alerta)}
+          className="inline-flex min-h-9 items-center justify-center gap-1.5 whitespace-nowrap rounded-full bg-white px-3.5 py-1.5 text-xs font-semibold text-[#00753A] shadow-2xs transition-colors duration-200 hover:bg-[#00753A] hover:text-white"
+        >
+          <Check className="h-3.5 w-3.5" />
+          Resolver
+        </button>
+      ) : (
+        <span className="inline-flex rounded-full bg-[#F4F6F5] px-3 py-1 text-xs font-medium text-slate-500">
+          Atención por encargado
+        </span>
+      )}
+    </div>
   );
 
   if (variant === 'card') {
@@ -190,7 +210,7 @@ export default function ActiveAlertRow({
           )}
         </div>
 
-        <div className="mt-3 flex justify-end">{resolveControl}</div>
+        <div className="mt-3 flex justify-end">{actionControls}</div>
       </article>
     );
   }
@@ -268,7 +288,7 @@ export default function ActiveAlertRow({
         <p className="mt-0.5 text-xs text-slate-500 tabular-nums">{timestampExact}</p>
       </td>
 
-      <td className="whitespace-nowrap px-3 py-3.5 text-right">{resolveControl}</td>
+      <td className="whitespace-nowrap px-3 py-3.5 text-right">{actionControls}</td>
     </tr>
   );
 }

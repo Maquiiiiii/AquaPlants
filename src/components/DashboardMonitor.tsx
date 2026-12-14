@@ -72,8 +72,9 @@ import {
   inferConnectionStatus,
   measureServerClockOffsetMs,
 } from '../utils/connectionStatus';
+import { groupActiveAlerts } from '../utils/alertGrouping';
 import { formatVariableLabel } from '../utils/formatters';
-import ActiveAlertRow from './ActiveAlertRow';
+import AlertGroup from './AlertGroup';
 import CustomSelect from './CustomSelect';
 
 interface DashboardMonitorProps {
@@ -745,6 +746,11 @@ export default function DashboardMonitor({
     [sensores],
   );
 
+  const groupedActiveAlerts = useMemo(
+    () => groupActiveAlerts(filteredActiveAlerts, sensorsById),
+    [filteredActiveAlerts, sensorsById],
+  );
+
   // Lote seguro para "Resolver lote": coincide exactamente con Alertas Activas visibles
   const batchResolvableAlerts = useMemo(() => {
     if (filteredActiveAlerts.length <= 1) return [] as Alerta[];
@@ -1355,6 +1361,75 @@ export default function DashboardMonitor({
       error: null,
       busy: false,
     });
+  }
+
+  function openResolveGroupModal(alerts: Alerta[]) {
+    setActionFeedback(null);
+    if (!canResolveAlerts || alerts.length === 0) return;
+    setConfirmResolveAll(false);
+    setResolveModalState({
+      mode: 'batch',
+      alerts,
+      causaRaiz: 'Obstrucción',
+      accionCorrectiva: '',
+      error: null,
+      busy: false,
+    });
+  }
+
+  function handleViewAlertTrend(
+    alerta: Alerta,
+    firstTimestamp?: string,
+    lastTimestamp?: string,
+  ) {
+    if ((TIPOS_VARIABLE as readonly string[]).includes(alerta.tipo_variable)) {
+      setChartVariableTab(alerta.tipo_variable as TipoVariable);
+    }
+    setHiddenChartSensorIds([]);
+    setHoveredChartSensorId(null);
+    setChartSensorId(alerta.id_sensor);
+
+    const rawStart = Date.parse(firstTimestamp ?? alerta.timestamp);
+    const rawEnd = Date.parse(lastTimestamp ?? alerta.timestamp);
+    if (!Number.isNaN(rawStart) && !Number.isNaN(rawEnd)) {
+      const epStartMs = Math.min(rawStart, rawEnd);
+      const epEndMs = Math.max(rawStart, rawEnd);
+      const inCurrentBounds =
+        chartTimeBounds !== null &&
+        epStartMs >= chartTimeBounds.startMs &&
+        epEndMs <= chartTimeBounds.endMs;
+
+      if (!inCurrentBounds) {
+        const effectiveNowMs = clockTickMs + serverOffsetMs;
+        const candidatePresets: Array<{ preset: ChartTimePreset; ms: number }> = [
+          { preset: '1h', ms: 3_600_000 },
+          { preset: '3h', ms: 3 * 3_600_000 },
+          { preset: '6h', ms: 6 * 3_600_000 },
+          { preset: '12h', ms: 12 * 3_600_000 },
+          { preset: '1d', ms: 86_400_000 },
+          { preset: '3d', ms: 3 * 86_400_000 },
+          { preset: '7d', ms: 7 * 86_400_000 },
+          { preset: '14d', ms: 14 * 86_400_000 },
+          { preset: '30d', ms: 30 * 86_400_000 },
+        ];
+        const matchingPreset =
+          epEndMs <= effectiveNowMs + 60_000
+            ? candidatePresets.find((c) => epStartMs >= effectiveNowMs - c.ms)
+            : undefined;
+
+        if (matchingPreset) {
+          setChartTimePreset(matchingPreset.preset);
+        } else {
+          const dayMs = 86_400_000;
+          setChartTimePreset('custom');
+          setChartCustomMode('dates');
+          setChartCustomStart(new Date(epStartMs - dayMs).toISOString().slice(0, 10));
+          setChartCustomEnd(new Date(epEndMs + dayMs).toISOString().slice(0, 10));
+        }
+      }
+    }
+
+    telemetryRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
 
   function openEditActionModal(alerta: Alerta) {
@@ -2505,7 +2580,7 @@ export default function DashboardMonitor({
 
         {/* Vista móvil y tablet (360px - 768px): tarjetas apiladas */}
         <div className="space-y-3 lg:hidden">
-          {filteredActiveAlerts.length === 0 ? (
+          {groupedActiveAlerts.length === 0 ? (
             <div className="rounded-2xl bg-white/80 px-4 py-8 text-center text-sm text-slate-600">
               <span className="inline-flex items-center gap-1.5 font-medium text-[#00753A]">
                 <CheckCircle2 className="h-4 w-4" />
@@ -2513,23 +2588,21 @@ export default function DashboardMonitor({
               </span>
             </div>
           ) : (
-            filteredActiveAlerts.map((alerta) => {
-              const ts = formatAlertTimestamp(alerta.timestamp);
-              return (
-                <ActiveAlertRow
-                  key={alerta.id}
-                  alerta={alerta}
-                  instalacion={instalacionesById.get(alerta.id_sistema)}
-                  cultivo={activeCultivoBySystem.get(alerta.id_sistema)}
-                  sensor={sensorsById.get(alerta.id_sensor)}
-                  variant="card"
-                  timestampRelative={ts.relative}
-                  timestampExact={ts.exact}
-                  canResolve={canResolveAlerts}
-                  onResolve={openResolveSingleModal}
-                />
-              );
-            })
+            groupedActiveAlerts.map((group) => (
+              <AlertGroup
+                key={group.key}
+                group={group}
+                instalacion={instalacionesById.get(group.id_sistema)}
+                cultivo={activeCultivoBySystem.get(group.id_sistema)}
+                sensor={sensorsById.get(group.id_sensor)}
+                variant="card"
+                formatTimestamp={formatAlertTimestamp}
+                canResolve={canResolveAlerts}
+                onResolveSingle={openResolveSingleModal}
+                onResolveGroup={openResolveGroupModal}
+                onViewTrend={handleViewAlertTrend}
+              />
+            ))
           )}
         </div>
 
@@ -2548,7 +2621,7 @@ export default function DashboardMonitor({
               </tr>
             </thead>
             <tbody className="divide-y divide-[#F5E2E2]">
-              {filteredActiveAlerts.length === 0 ? (
+              {groupedActiveAlerts.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="px-3 py-8 text-center text-sm text-slate-600">
                     <span className="inline-flex items-center gap-1.5 font-medium text-[#00753A]">
@@ -2558,23 +2631,21 @@ export default function DashboardMonitor({
                   </td>
                 </tr>
               ) : (
-                filteredActiveAlerts.map((alerta) => {
-                  const ts = formatAlertTimestamp(alerta.timestamp);
-                  return (
-                    <ActiveAlertRow
-                      key={alerta.id}
-                      alerta={alerta}
-                      instalacion={instalacionesById.get(alerta.id_sistema)}
-                      cultivo={activeCultivoBySystem.get(alerta.id_sistema)}
-                      sensor={sensorsById.get(alerta.id_sensor)}
-                      variant="table"
-                      timestampRelative={ts.relative}
-                      timestampExact={ts.exact}
-                      canResolve={canResolveAlerts}
-                      onResolve={openResolveSingleModal}
-                    />
-                  );
-                })
+                groupedActiveAlerts.map((group) => (
+                  <AlertGroup
+                    key={group.key}
+                    group={group}
+                    instalacion={instalacionesById.get(group.id_sistema)}
+                    cultivo={activeCultivoBySystem.get(group.id_sistema)}
+                    sensor={sensorsById.get(group.id_sensor)}
+                    variant="table"
+                    formatTimestamp={formatAlertTimestamp}
+                    canResolve={canResolveAlerts}
+                    onResolveSingle={openResolveSingleModal}
+                    onResolveGroup={openResolveGroupModal}
+                    onViewTrend={handleViewAlertTrend}
+                  />
+                ))
               )}
             </tbody>
           </table>
