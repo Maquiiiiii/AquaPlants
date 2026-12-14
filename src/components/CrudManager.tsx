@@ -61,6 +61,7 @@ import {
   findCropByName,
 } from '../data/cropCatalog';
 import { formatVariableLabel } from '../utils/formatters';
+import AnimatedHeightPanel from './AnimatedHeightPanel';
 import CustomSelect from './CustomSelect';
 
 const SENSOR_VARIABLE_OPTIONS: { value: TipoVariable; label: string }[] = [
@@ -315,11 +316,23 @@ export default function CrudManager({ profile, userUid, userEmail }: CrudManager
     };
   }, []);
 
-  // Cierre de drawer y modales con Escape
+  // Cierre de drawer y modales con Escape (priorizando sub-modal apilado)
   useEffect(() => {
-    if (!drawerOpen && !cryptoInspectInst && !deleteTarget && !detailInstIdSistema) return;
+    if (
+      !drawerOpen &&
+      !cryptoInspectInst &&
+      !deleteTarget &&
+      !detailInstIdSistema &&
+      !subModal
+    ) {
+      return;
+    }
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (subModal) {
+          setSubModal(null);
+          return;
+        }
         setDrawerOpen(false);
         setCryptoInspectInst(null);
         setDetailInstIdSistema(null);
@@ -328,7 +341,7 @@ export default function CrudManager({ profile, userUid, userEmail }: CrudManager
     };
     document.addEventListener('keydown', handleKeyDown);
     return () => document.removeEventListener('keydown', handleKeyDown);
-  }, [drawerOpen, cryptoInspectInst, deleteTarget, deleteBusy, detailInstIdSistema]);
+  }, [drawerOpen, cryptoInspectInst, deleteTarget, deleteBusy, detailInstIdSistema, subModal]);
 
   function getInstalacionNombre(idSistema: string): string {
     if (!idSistema) return 'Sin asignar';
@@ -3199,13 +3212,19 @@ export default function CrudManager({ profile, userUid, userEmail }: CrudManager
 
               <form id="crud-submodal-form" onSubmit={handleSubModalSubmit} className="space-y-4">
                 {activeSubModal.editIndex === undefined && (
-                  <div className="inline-flex rounded-xl bg-[#F4F6F5] p-1 text-xs">
+                  <div className="relative inline-grid w-full max-w-[300px] grid-cols-2 rounded-xl bg-[#F4F6F5] p-1 text-xs">
+                    <span
+                      aria-hidden="true"
+                      className={`pointer-events-none absolute top-1 bottom-1 left-1 w-[calc(50%-4px)] rounded-lg bg-white shadow-2xs transition-transform duration-200 ease-out motion-reduce:transition-none ${
+                        subModalMode === 'link' ? 'translate-x-full' : 'translate-x-0'
+                      }`}
+                    />
                     <button
                       type="button"
                       onClick={() => setSubModalMode('create')}
-                      className={`rounded-lg px-3 py-1.5 font-medium transition-colors ${
+                      className={`relative z-10 rounded-lg px-3 py-1.5 font-medium transition-colors duration-200 ${
                         subModalMode === 'create'
-                          ? 'bg-white font-semibold text-slate-900 shadow-2xs'
+                          ? 'font-semibold text-slate-900'
                           : 'text-slate-600 hover:text-slate-900'
                       }`}
                     >
@@ -3214,9 +3233,9 @@ export default function CrudManager({ profile, userUid, userEmail }: CrudManager
                     <button
                       type="button"
                       onClick={() => setSubModalMode('link')}
-                      className={`rounded-lg px-3 py-1.5 font-medium transition-colors ${
+                      className={`relative z-10 rounded-lg px-3 py-1.5 font-medium transition-colors duration-200 ${
                         subModalMode === 'link'
-                          ? 'bg-white font-semibold text-slate-900 shadow-2xs'
+                          ? 'font-semibold text-slate-900'
                           : 'text-slate-600 hover:text-slate-900'
                       }`}
                     >
@@ -3225,61 +3244,68 @@ export default function CrudManager({ profile, userUid, userEmail }: CrudManager
                   </div>
                 )}
 
-                {subModalMode === 'link' && activeSubModal.editIndex === undefined ? (
-                  (() => {
-                    const freeList =
-                      activeSubModal.type === 'cultivo'
-                        ? cultivos
-                            .filter((c) => !c.id_sistema)
-                            .map((c) => ({
-                              value: c.id,
-                              code: c.id_cultivo,
-                              label: c.nombre_planta,
-                            }))
-                        : sensores
-                            .filter((s) => !s.id_sistema)
-                            .map((s) => ({
-                              value: s.id,
-                              code: s.id_sensor,
-                              label: formatVariableLabel(s.tipo_variable),
-                            }));
-                    return (
-                      <div className="space-y-2">
-                        <label className={LABEL_CLASS}>
-                          {activeSubModal.type === 'cultivo'
-                            ? 'Cultivo disponible sin instalación'
-                            : 'Sensor disponible sin instalación'}
-                        </label>
-                        <CustomSelect
-                          value={subModalLinkId}
-                          placeholder={
-                            freeList.length > 0
-                              ? activeSubModal.type === 'cultivo'
-                                ? 'Selecciona un cultivo libre'
-                                : 'Selecciona un sensor libre'
-                              : activeSubModal.type === 'cultivo'
-                                ? 'No hay cultivos libres disponibles'
-                                : 'No hay sensores libres disponibles'
-                          }
-                          onChange={setSubModalLinkId}
-                          options={freeList}
-                        />
-                      </div>
-                    );
-                  })()
-                ) : (
-                  (() => {
-                    const lockedLabel =
-                      activeSubModal.source === 'detail-inst' && detailInst
-                        ? `${detailInst.id_sistema} · ${detailInst.nombre}`
-                        : `${instIdSistema.trim() || 'Nueva instalación'}${
-                            instNombre.trim() ? ` · ${instNombre.trim()}` : ''
-                          }`;
-                    return activeSubModal.type === 'cultivo'
-                      ? renderCultivoFormFields(lockedLabel)
-                      : renderSensorFormFields(lockedLabel);
-                  })()
-                )}
+                <AnimatedHeightPanel>
+                  <div
+                    key={`${activeSubModal.type}-${subModalMode}`}
+                    className="animate-tab-panel-in space-y-4"
+                  >
+                    {subModalMode === 'link' && activeSubModal.editIndex === undefined ? (
+                      (() => {
+                        const freeList =
+                          activeSubModal.type === 'cultivo'
+                            ? cultivos
+                                .filter((c) => !c.id_sistema)
+                                .map((c) => ({
+                                  value: c.id,
+                                  code: c.id_cultivo,
+                                  label: c.nombre_planta,
+                                }))
+                            : sensores
+                                .filter((s) => !s.id_sistema)
+                                .map((s) => ({
+                                  value: s.id,
+                                  code: s.id_sensor,
+                                  label: formatVariableLabel(s.tipo_variable),
+                                }));
+                        return (
+                          <div className="space-y-2">
+                            <label className={LABEL_CLASS}>
+                              {activeSubModal.type === 'cultivo'
+                                ? 'Cultivo disponible sin instalación'
+                                : 'Sensor disponible sin instalación'}
+                            </label>
+                            <CustomSelect
+                              value={subModalLinkId}
+                              placeholder={
+                                freeList.length > 0
+                                  ? activeSubModal.type === 'cultivo'
+                                    ? 'Selecciona un cultivo libre'
+                                    : 'Selecciona un sensor libre'
+                                  : activeSubModal.type === 'cultivo'
+                                    ? 'No hay cultivos libres disponibles'
+                                    : 'No hay sensores libres disponibles'
+                              }
+                              onChange={setSubModalLinkId}
+                              options={freeList}
+                            />
+                          </div>
+                        );
+                      })()
+                    ) : (
+                      (() => {
+                        const lockedLabel =
+                          activeSubModal.source === 'detail-inst' && detailInst
+                            ? `${detailInst.id_sistema} · ${detailInst.nombre}`
+                            : `${instIdSistema.trim() || 'Nueva instalación'}${
+                                instNombre.trim() ? ` · ${instNombre.trim()}` : ''
+                              }`;
+                        return activeSubModal.type === 'cultivo'
+                          ? renderCultivoFormFields(lockedLabel)
+                          : renderSensorFormFields(lockedLabel);
+                      })()
+                    )}
+                  </div>
+                </AnimatedHeightPanel>
               </form>
             </div>
 
