@@ -22,11 +22,13 @@ import {
   AreaChart,
   Bar,
   BarChart,
+  Brush,
   CartesianGrid,
   ComposedChart,
   Legend,
   Line,
   ReferenceArea,
+  ReferenceLine,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -62,12 +64,14 @@ import {
   computeSystemComplianceRows,
   computeWaterFlowCorrelation,
   getPeriodBounds,
+  validateCustomDateRange,
   type AnalyticsPeriod,
   type VpdResult,
 } from '../utils/analytics';
 import {
   CLOCK_SYNC_INTERVAL_MS,
   CONNECTION_REFRESH_INTERVAL_MS,
+  DEFAULT_INACTIVITY_THRESHOLD_MS,
   inferConnectionStatus,
   measureServerClockOffsetMs,
 } from '../utils/connectionStatus';
@@ -80,13 +84,23 @@ interface DashboardMonitorProps {
   userEmail: string;
 }
 
+type ChartTimePreset = 'global' | '1d' | '3d' | '7d' | '14d' | '30d' | 'custom';
+type ChartPointSeverity = 'optimo' | 'advertencia' | 'critica';
+
 interface ChartPoint {
+  timestampMs: number;
   hora: string;
+  fullDateTime: string;
   timestamp: string;
-  valor: number;
+  valor: number | null;
+  id_sistema: string;
+  instalacionNombre: string;
   id_sensor: string;
   unidad: string;
   alerta: boolean;
+  severity: ChartPointSeverity;
+  deviationLabel: string;
+  isIsolated?: boolean;
 }
 
 const MONTH_NAMES_ES = [
@@ -229,35 +243,48 @@ function parseAlertDiagnosis(
 interface CustomTooltipProps {
   active?: boolean;
   payload?: Array<{ payload?: ChartPoint }>;
-  thresholds: { umbralMin: number; umbralMax: number; unidad: string } | null;
 }
 
-function TelemetryTooltip({ active, payload, thresholds }: CustomTooltipProps) {
+function TelemetryTooltip({ active, payload }: CustomTooltipProps) {
   const point = payload?.[0]?.payload;
-  if (!active || !point) return null;
+  if (!active || !point || point.valor === null) return null;
 
-  const inRange = thresholds
-    ? point.valor >= thresholds.umbralMin && point.valor <= thresholds.umbralMax
-    : !point.alerta;
+  const badgeStyle =
+    point.severity === 'critica'
+      ? 'bg-[#FAD5CE] text-[#5C1D16]'
+      : point.severity === 'advertencia'
+        ? 'bg-[#F3E5D8] text-[#5C3419]'
+        : 'bg-[#E2EFE6] text-[#1B432C]';
+
+  const badgeLabel =
+    point.severity === 'critica'
+      ? 'Crítica'
+      : point.severity === 'advertencia'
+        ? 'Advertencia'
+        : 'Óptimo';
 
   return (
     <div className="rounded-2xl bg-white/95 px-4 py-3 shadow-lg backdrop-blur-xs">
-      <p className="text-xs font-medium text-slate-500 tabular-nums">
-        {point.hora} · {point.id_sensor}
+      <p className="text-[11px] font-medium text-slate-500 tabular-nums">
+        {point.fullDateTime}
       </p>
-      <p className="mt-1 text-lg font-bold text-slate-900 tabular-nums">
+      <p className="mt-0.5 text-xs font-semibold text-slate-700">
+        {point.instalacionNombre} · <span className="tabular-nums">{point.id_sensor}</span>
+      </p>
+      <p className="mt-1.5 text-lg font-bold text-slate-900 tabular-nums">
         {point.valor}{' '}
         <span className="text-xs font-semibold text-slate-500">
           {formatUnit(point.unidad)}
         </span>
       </p>
-      <span
-        className={`mt-2 inline-flex rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-          inRange ? 'bg-[#E2EFE6] text-[#1B432C]' : 'bg-[#F3E5D8] text-[#5C3419]'
-        }`}
-      >
-        {inRange ? 'Dentro de rango' : 'Fuera de rango'}
-      </span>
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        <span className={`inline-flex rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${badgeStyle}`}>
+          {badgeLabel}
+        </span>
+        <span className="text-[11px] font-medium text-slate-600 tabular-nums">
+          {point.deviationLabel}
+        </span>
+      </div>
     </div>
   );
 }
@@ -311,6 +338,18 @@ export default function DashboardMonitor({
     return d.toISOString().slice(0, 10);
   });
   const [customEndDate, setCustomEndDate] = useState(() =>
+    new Date().toISOString().slice(0, 10),
+  );
+
+  // Filtro temporal local del gráfico de Tendencia de Telemetría IoT
+  const [chartTimePreset, setChartTimePreset] = useState<ChartTimePreset>('global');
+  const [chartCustomMode, setChartCustomMode] = useState<'days' | 'dates'>('days');
+  const [chartCustomDays, setChartCustomDays] = useState<string>('7');
+  const [chartCustomStart, setChartCustomStart] = useState(() => {
+    const d = new Date(Date.now() - 7 * 86_400_000);
+    return d.toISOString().slice(0, 10);
+  });
+  const [chartCustomEnd, setChartCustomEnd] = useState(() =>
     new Date().toISOString().slice(0, 10),
   );
 
@@ -579,16 +618,118 @@ export default function DashboardMonitor({
         ? chartVariableTab
         : (availableChartVariables[0] ?? chartVariableTab);
 
-  const chartMediciones = useMemo(() => {
-    return filteredMediciones.filter((m) => m.tipo_variable === effectiveChartVariable);
-  }, [filteredMediciones, effectiveChartVariable]);
+  const { chartTimeBounds, chartTimeError } = useMemo(() => {
+    const effectiveNowMs = clockTickMs + serverOffsetMs;
+    const dayMs = 86_400_000;
 
-  // Determina umbrales de referencia para el gráfico según sensor o variable activa
+    if (chartTimePreset === 'global') {
+      if (!isManagementAnalytics) {
+        return {
+          chartTimeBounds: { startMs: effectiveNowMs - 7 * dayMs, endMs: effectiveNowMs },
+          chartTimeError: null as string | null,
+        };
+      }
+      try {
+        const bounds = getPeriodBounds(
+          analyticsPeriod,
+          customStartDate,
+          customEndDate,
+          effectiveNowMs,
+        );
+        return { chartTimeBounds: bounds, chartTimeError: null as string | null };
+      } catch (err) {
+        return {
+          chartTimeBounds: null,
+          chartTimeError: err instanceof Error ? err.message : 'Rango global inválido.',
+        };
+      }
+    }
+
+    if (chartTimePreset === 'custom') {
+      if (chartCustomMode === 'days') {
+        const parsedDays = Number(chartCustomDays);
+        if (!Number.isInteger(parsedDays) || parsedDays < 1 || parsedDays > 90) {
+          return {
+            chartTimeBounds: null,
+            chartTimeError: 'La cantidad de días debe ser un entero entre 1 y 90.',
+          };
+        }
+        return {
+          chartTimeBounds: { startMs: effectiveNowMs - parsedDays * dayMs, endMs: effectiveNowMs },
+          chartTimeError: null as string | null,
+        };
+      }
+      try {
+        const bounds = validateCustomDateRange(chartCustomStart, chartCustomEnd);
+        return { chartTimeBounds: bounds, chartTimeError: null as string | null };
+      } catch (err) {
+        return {
+          chartTimeBounds: null,
+          chartTimeError: err instanceof Error ? err.message : 'Rango de fechas inválido.',
+        };
+      }
+    }
+
+    const daysMap: Record<'1d' | '3d' | '7d' | '14d' | '30d', number> = {
+      '1d': 1,
+      '3d': 3,
+      '7d': 7,
+      '14d': 14,
+      '30d': 30,
+    };
+    const days = daysMap[chartTimePreset];
+    return {
+      chartTimeBounds: { startMs: effectiveNowMs - days * dayMs, endMs: effectiveNowMs },
+      chartTimeError: null as string | null,
+    };
+  }, [
+    chartTimePreset,
+    chartCustomMode,
+    chartCustomDays,
+    chartCustomStart,
+    chartCustomEnd,
+    isManagementAnalytics,
+    analyticsPeriod,
+    customStartDate,
+    customEndDate,
+    clockTickMs,
+    serverOffsetMs,
+  ]);
+
+  const chartSensorsForVariable = useMemo(() => {
+    return sensores.filter(
+      (s) =>
+        s.tipo_variable === effectiveChartVariable &&
+        (filterSistema === 'Todas' || s.id_sistema === filterSistema),
+    );
+  }, [sensores, effectiveChartVariable, filterSistema]);
+
+  // Evita mezclar múltiples sensores en una misma línea continua
+  const activeChartSensorId = useMemo(() => {
+    if (effectiveSensorFilter !== 'Todos') return effectiveSensorFilter;
+    if (chartSensorsForVariable.length > 0) return chartSensorsForVariable[0].id_sensor;
+    const firstReading = filteredMediciones.find(
+      (m) => m.tipo_variable === effectiveChartVariable,
+    );
+    return firstReading?.id_sensor ?? null;
+  }, [effectiveSensorFilter, chartSensorsForVariable, filteredMediciones, effectiveChartVariable]);
+
+  const chartMediciones = useMemo(() => {
+    if (!chartTimeBounds) return [] as Medicion[];
+    return filteredMediciones.filter((m) => {
+      if (m.tipo_variable !== effectiveChartVariable) return false;
+      if (activeChartSensorId && m.id_sensor !== activeChartSensorId) return false;
+      const ts = Date.parse(m.timestamp);
+      return !Number.isNaN(ts) && ts >= chartTimeBounds.startMs && ts <= chartTimeBounds.endMs;
+    });
+  }, [filteredMediciones, effectiveChartVariable, activeChartSensorId, chartTimeBounds]);
+
+  // Determina umbrales de referencia para el gráfico según sensor activo
   const referenceThresholds = useMemo(() => {
-    if (effectiveSensorFilter !== 'Todos') {
+    if (activeChartSensorId) {
       const exactSensor = sensores.find(
         (s) =>
-          s.id_sensor === effectiveSensorFilter && s.tipo_variable === effectiveChartVariable,
+          s.id_sensor === activeChartSensorId && s.tipo_variable === effectiveChartVariable,
       );
       if (exactSensor) {
         return {
@@ -599,11 +740,7 @@ export default function DashboardMonitor({
       }
     }
 
-    const matchingSensor = sensores.find(
-      (s) =>
-        s.tipo_variable === effectiveChartVariable &&
-        (filterSistema === 'Todas' || s.id_sistema === filterSistema),
-    );
+    const matchingSensor = chartSensorsForVariable[0];
     if (matchingSensor) {
       return {
         umbralMin: matchingSensor.umbral_min,
@@ -613,32 +750,189 @@ export default function DashboardMonitor({
     }
 
     return null;
-  }, [effectiveSensorFilter, effectiveChartVariable, filterSistema, sensores]);
+  }, [activeChartSensorId, effectiveChartVariable, sensores, chartSensorsForVariable]);
 
-  // Orden cronológico ascendente para el LineChart
-  const chartData = useMemo<ChartPoint[]>(() => {
-    return [...chartMediciones]
-      .sort((a, b) => a.timestamp.localeCompare(b.timestamp))
-      .map((m) => {
-        const date = new Date(m.timestamp);
-        const hora = Number.isNaN(date.getTime())
-          ? m.timestamp.slice(11, 19)
-          : date.toLocaleTimeString('es-CL', {
-              hour: '2-digit',
-              minute: '2-digit',
-              second: '2-digit',
-              hour12: false,
-            });
-        return {
-          hora,
-          timestamp: m.timestamp,
-          valor: m.valor,
-          id_sensor: m.id_sensor,
-          unidad: m.unidad,
-          alerta: m.alerta,
-        };
+  // Serie temporal ordenada con cortes por inactividad (> 5 min), severidad y detección de puntos aislados
+  const { chartData, chartStats, realChartPointsCount, isSubDayChartSpan } = useMemo(() => {
+    const instNameMap = new Map(instalaciones.map((i) => [i.id_sistema, i.nombre]));
+    const sorted = [...chartMediciones]
+      .map((m) => ({ m, tsMs: Date.parse(m.timestamp) }))
+      .filter((item) => !Number.isNaN(item.tsMs))
+      .sort((a, b) => a.tsMs - b.tsMs);
+
+    if (sorted.length === 0) {
+      return {
+        chartData: [] as ChartPoint[],
+        chartStats: null,
+        realChartPointsCount: 0,
+        isSubDayChartSpan: true,
+      };
+    }
+
+    const spanMs = sorted[sorted.length - 1].tsMs - sorted[0].tsMs;
+    const subDay = spanMs <= 86_400_000;
+    const points: ChartPoint[] = [];
+
+    let sum = 0;
+    let minVal = Number.POSITIVE_INFINITY;
+    let maxVal = Number.NEGATIVE_INFINITY;
+    let inRangeCount = 0;
+    let anomaliesCount = 0;
+
+    for (let i = 0; i < sorted.length; i += 1) {
+      const { m, tsMs } = sorted[i];
+      if (i > 0) {
+        const prevMs = sorted[i - 1].tsMs;
+        if (tsMs - prevMs > DEFAULT_INACTIVITY_THRESHOLD_MS) {
+          points.push({
+            timestampMs: prevMs + 1,
+            hora: '',
+            fullDateTime: '',
+            timestamp: '',
+            valor: null,
+            id_sistema: m.id_sistema,
+            instalacionNombre: '',
+            id_sensor: m.id_sensor,
+            unidad: m.unidad,
+            alerta: false,
+            severity: 'optimo',
+            deviationLabel: '',
+          });
+        }
+      }
+
+      const d = new Date(tsMs);
+      const hora = d.toLocaleTimeString('es-CL', {
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
       });
-  }, [chartMediciones]);
+      const fullDateTime = d.toLocaleString('es-CL', {
+        day: '2-digit',
+        month: '2-digit',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hour12: false,
+      });
+
+      const unitLabel = formatUnit(m.unidad);
+      let severity: ChartPointSeverity = 'optimo';
+      let deviationLabel = 'Dentro de rango';
+
+      if (referenceThresholds && referenceThresholds.umbralMin < referenceThresholds.umbralMax) {
+        const isCriticalReservoir =
+          m.tipo_variable === 'nivel_reservorio' && m.valor <= 5;
+        const belowMin = m.valor < referenceThresholds.umbralMin;
+        const aboveMax = m.valor > referenceThresholds.umbralMax;
+
+        if (!belowMin && !aboveMax && !isCriticalReservoir) {
+          severity = 'optimo';
+          deviationLabel = 'Dentro de rango';
+          inRangeCount += 1;
+        } else {
+          anomaliesCount += 1;
+          if (isCriticalReservoir) {
+            severity = 'critica';
+            deviationLabel = 'Nivel crítico (<= 5% cavitación)';
+          } else {
+            const threshold = belowMin
+              ? referenceThresholds.umbralMin
+              : referenceThresholds.umbralMax;
+            const diff = Math.abs(Number((m.valor - threshold).toFixed(2)));
+            const rangeSpan = Math.max(
+              Math.abs(referenceThresholds.umbralMax - referenceThresholds.umbralMin),
+              1,
+            );
+            const base = Math.abs(threshold) > 0 ? Math.abs(threshold) : rangeSpan;
+            const relDev = Math.abs(m.valor - threshold) / base;
+            severity = relDev > 0.2 ? 'critica' : 'advertencia';
+            deviationLabel = belowMin
+              ? `-${diff} ${unitLabel} bajo mín. ${referenceThresholds.umbralMin}`
+              : `+${diff} ${unitLabel} sobre máx. ${referenceThresholds.umbralMax}`;
+          }
+        }
+      } else if (m.alerta) {
+        severity = 'advertencia';
+        deviationLabel = 'Fuera de rango';
+        anomaliesCount += 1;
+      } else {
+        inRangeCount += 1;
+      }
+
+      sum += m.valor;
+      if (m.valor < minVal) minVal = m.valor;
+      if (m.valor > maxVal) maxVal = m.valor;
+
+      const instName = instNameMap.get(m.id_sistema);
+      points.push({
+        timestampMs: tsMs,
+        hora,
+        fullDateTime,
+        timestamp: m.timestamp,
+        valor: m.valor,
+        id_sistema: m.id_sistema,
+        instalacionNombre: instName ? `${m.id_sistema} · ${instName}` : m.id_sistema,
+        id_sensor: m.id_sensor,
+        unidad: m.unidad,
+        alerta: m.alerta,
+        severity,
+        deviationLabel,
+      });
+    }
+
+    // Marca puntos normales aislados (vecino anterior y siguiente null o inexistentes)
+    for (let i = 0; i < points.length; i += 1) {
+      if (points[i].valor === null) continue;
+      const prevNull = i === 0 || points[i - 1].valor === null;
+      const nextNull = i === points.length - 1 || points[i + 1].valor === null;
+      if (prevNull && nextNull) {
+        points[i].isIsolated = true;
+      }
+    }
+
+    const totalReal = sorted.length;
+    const latest = sorted[totalReal - 1].m;
+    const compliancePct = Number(((inRangeCount / totalReal) * 100).toFixed(1));
+
+    return {
+      chartData: points,
+      chartStats: {
+        latestValue: latest.valor,
+        unidad: formatUnit(latest.unidad),
+        avgValue: Number((sum / totalReal).toFixed(2)),
+        minValue: Number(minVal.toFixed(2)),
+        maxValue: Number(maxVal.toFixed(2)),
+        compliancePct,
+        anomaliesCount,
+        totalReal,
+      },
+      realChartPointsCount: totalReal,
+      isSubDayChartSpan: subDay,
+    };
+  }, [chartMediciones, instalaciones, referenceThresholds]);
+
+  function formatChartAxisTick(tsMs: number): string {
+    if (!Number.isFinite(tsMs)) return '';
+    const d = new Date(tsMs);
+    if (Number.isNaN(d.getTime())) return '';
+    if (isSubDayChartSpan) {
+      return d.toLocaleTimeString('es-CL', {
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      });
+    }
+    const day = String(d.getDate()).padStart(2, '0');
+    const month = String(d.getMonth() + 1).padStart(2, '0');
+    const time = d.toLocaleTimeString('es-CL', {
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    });
+    return `${day}/${month} ${time}`;
+  }
 
   const scopedMediciones = useMemo(() => {
     if (measurementsScope === 'all') return filteredMediciones;
@@ -1104,8 +1398,8 @@ export default function DashboardMonitor({
 
       {/* 3. GRÁFICO DE LÍNEAS EN RECHARTS CON IDENTIDAD AQUAPLANTS (UNA SOLA UNIDAD POR EJE Y) */}
       <section className="rounded-3xl bg-white p-5 shadow-[0_2px_12px_rgba(15,23,42,0.03)]">
-        <div className="mb-4 flex flex-col justify-between gap-3 lg:flex-row lg:items-center">
-          <div className="flex items-center gap-2">
+        <div className="mb-4 flex flex-col justify-between gap-3 xl:flex-row xl:items-center">
+          <div className="flex flex-wrap items-center gap-2">
             <Activity className="h-4 w-4 text-[#00753A]" strokeWidth={1.75} />
             <h3 className="text-base font-semibold text-slate-900">
               Tendencia de Telemetría IoT
@@ -1115,9 +1409,14 @@ export default function DashboardMonitor({
                 {formatUnit(referenceThresholds.unidad)}
               </span>
             )}
+            {activeChartSensorId && (
+              <span className="rounded-full bg-[#F4F6F5] px-2.5 py-0.5 text-xs font-medium text-slate-700 tabular-nums">
+                {activeChartSensorId}
+              </span>
+            )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
             <div
               role="tablist"
               aria-label="Variable del gráfico"
@@ -1148,35 +1447,188 @@ export default function DashboardMonitor({
               })}
             </div>
 
-            {referenceThresholds && (
-              <div className="flex flex-wrap items-center gap-2 text-xs tabular-nums">
-                <span className="rounded-full bg-[#DCE7E1]/70 px-2.5 py-0.5 font-medium text-[#1D3B2C]">
-                  Mín: {referenceThresholds.umbralMin} {formatUnit(referenceThresholds.unidad)}
-                </span>
-                <span className="rounded-full bg-[#DCE7E1]/70 px-2.5 py-0.5 font-medium text-[#1D3B2C]">
-                  Máx: {referenceThresholds.umbralMax} {formatUnit(referenceThresholds.unidad)}
-                </span>
+            {chartSensorsForVariable.length > 1 && (
+              <div className="w-52">
+                <CustomSelect
+                  aria-label="Sensor del gráfico"
+                  value={activeChartSensorId ?? ''}
+                  onChange={(val) => {
+                    setFilterSensor(val);
+                    setCurrentPage(1);
+                  }}
+                  options={chartSensorsForVariable.map((sen) => ({
+                    value: sen.id_sensor,
+                    code: sen.id_sensor,
+                    label:
+                      instalaciones.find((i) => i.id_sistema === sen.id_sistema)?.nombre ??
+                      sen.id_sistema,
+                  }))}
+                />
               </div>
             )}
+
+            <div className="w-48">
+              <CustomSelect
+                aria-label="Ventana temporal del gráfico"
+                value={chartTimePreset}
+                onChange={(val) => setChartTimePreset(val as ChartTimePreset)}
+                options={[
+                  { value: 'global', label: 'Filtro global' },
+                  { value: '1d', label: '1 día (24h)' },
+                  { value: '3d', label: '3 días' },
+                  { value: '7d', label: '7 días' },
+                  { value: '14d', label: '14 días' },
+                  { value: '30d', label: '30 días' },
+                  { value: 'custom', label: 'Personalizado' },
+                ]}
+              />
+            </div>
           </div>
         </div>
 
-        {chartData.length === 0 ? (
-          <div className="rounded-2xl border border-dashed border-slate-200 py-12 text-center">
+        {/* Controles personalizados de días / rango de fechas del gráfico */}
+        {chartTimePreset === 'custom' && (
+          <div className="mb-4 flex flex-wrap items-center gap-3 rounded-2xl bg-[#F4F6F5] px-4 py-3">
+            <div className="inline-flex rounded-xl bg-white p-1 text-xs">
+              <button
+                type="button"
+                onClick={() => setChartCustomMode('days')}
+                className={`rounded-lg px-3 py-1 font-medium transition-colors ${
+                  chartCustomMode === 'days'
+                    ? 'bg-[#E2EFE6] font-semibold text-[#1B432C]'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Cantidad de días
+              </button>
+              <button
+                type="button"
+                onClick={() => setChartCustomMode('dates')}
+                className={`rounded-lg px-3 py-1 font-medium transition-colors ${
+                  chartCustomMode === 'dates'
+                    ? 'bg-[#E2EFE6] font-semibold text-[#1B432C]'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Rango de fechas
+              </button>
+            </div>
+
+            {chartCustomMode === 'days' ? (
+              <div className="flex items-center gap-2">
+                <label htmlFor="chart-custom-days" className="text-xs font-semibold text-slate-700">
+                  Últimos días (1–90):
+                </label>
+                <input
+                  id="chart-custom-days"
+                  type="number"
+                  min={1}
+                  max={90}
+                  step={1}
+                  value={chartCustomDays}
+                  onChange={(e) => setChartCustomDays(e.target.value)}
+                  className="w-24 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-900 tabular-nums focus:border-[#00753A] focus:outline-none"
+                />
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center gap-2">
+                <label htmlFor="chart-custom-start" className="text-xs font-semibold text-slate-700">
+                  Desde
+                </label>
+                <input
+                  id="chart-custom-start"
+                  type="date"
+                  value={chartCustomStart}
+                  onChange={(e) => setChartCustomStart(e.target.value)}
+                  className="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-[#00753A] focus:outline-none"
+                />
+                <label htmlFor="chart-custom-end" className="text-xs font-semibold text-slate-700">
+                  Hasta
+                </label>
+                <input
+                  id="chart-custom-end"
+                  type="date"
+                  value={chartCustomEnd}
+                  onChange={(e) => setChartCustomEnd(e.target.value)}
+                  className="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-[#00753A] focus:outline-none"
+                />
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Mini-resumen estadístico de la serie filtrada */}
+        {!chartTimeError && chartStats && (
+          <div className="mb-4 grid grid-cols-2 gap-2.5 lg:grid-cols-4">
+            <div className="rounded-2xl bg-[#F4F6F5] px-4 py-2.5">
+              <p className="text-[11px] font-medium text-slate-500">Último valor</p>
+              <p className="mt-0.5 text-base font-bold text-slate-900 tabular-nums">
+                {chartStats.latestValue}{' '}
+                <span className="text-xs font-medium text-slate-500">{chartStats.unidad}</span>
+              </p>
+            </div>
+            <div className="rounded-2xl bg-[#F4F6F5] px-4 py-2.5">
+              <p className="text-[11px] font-medium text-slate-500">Promedio</p>
+              <p className="mt-0.5 text-base font-bold text-slate-900 tabular-nums">
+                {chartStats.avgValue}{' '}
+                <span className="text-xs font-medium text-slate-500">{chartStats.unidad}</span>
+              </p>
+            </div>
+            <div className="rounded-2xl bg-[#F4F6F5] px-4 py-2.5">
+              <p className="text-[11px] font-medium text-slate-500">Mín–Máx real</p>
+              <p className="mt-0.5 text-base font-bold text-slate-900 tabular-nums">
+                {chartStats.minValue} – {chartStats.maxValue}{' '}
+                <span className="text-xs font-medium text-slate-500">{chartStats.unidad}</span>
+              </p>
+            </div>
+            <div
+              className={`rounded-2xl px-4 py-2.5 ${
+                chartStats.anomaliesCount > 0 ? 'bg-[#F3E5D8]' : 'bg-[#E2EFE6]'
+              }`}
+            >
+              <p
+                className={`text-[11px] font-medium ${
+                  chartStats.anomaliesCount > 0 ? 'text-[#5C3419]/80' : 'text-[#1B432C]/80'
+                }`}
+              >
+                Cumplimiento
+              </p>
+              <p
+                className={`mt-0.5 text-sm font-bold tabular-nums ${
+                  chartStats.anomaliesCount > 0 ? 'text-[#5C3419]' : 'text-[#1B432C]'
+                }`}
+              >
+                {chartStats.compliancePct}% · {chartStats.anomaliesCount}{' '}
+                {chartStats.anomaliesCount === 1 ? 'anomalía' : 'anomalías'} de{' '}
+                {chartStats.totalReal}
+              </p>
+            </div>
+          </div>
+        )}
+
+        {chartTimeError ? (
+          <div
+            role="alert"
+            className="rounded-2xl bg-[#FDF7F7] px-4 py-8 text-center text-sm font-medium text-[#9E2A2B]"
+          >
+            {chartTimeError}
+          </div>
+        ) : chartData.length === 0 ? (
+          <div className="rounded-2xl bg-[#F4F6F5] py-12 text-center">
             <p className="text-sm font-medium text-slate-700">
-              No hay mediciones de {VARIABLE_LABELS[effectiveChartVariable]} para los filtros seleccionados.
+              No hay mediciones de {VARIABLE_LABELS[effectiveChartVariable]} para la ventana temporal seleccionada.
             </p>
             <p className="mt-1 text-xs text-slate-500">
-              Genera nueva telemetría desde la pestaña Simulador IoT o selecciona otra variable.
+              Amplía los días del filtro, cambia de sensor o genera telemetría en Simulador de Campo.
             </p>
           </div>
         ) : (
-          <div className="h-72 w-full">
+          <div className={realChartPointsCount > 20 ? 'h-80 w-full' : 'h-72 w-full'}>
             <ResponsiveContainer width="100%" height="100%">
               <AreaChart
-                key={effectiveChartVariable}
+                key={`${effectiveChartVariable}-${activeChartSensorId ?? 'all'}`}
                 data={chartData}
-                margin={{ top: 10, right: 16, left: 0, bottom: 0 }}
+                margin={{ top: 12, right: 20, left: 0, bottom: 4 }}
               >
                 <defs>
                   <linearGradient id="aquaplantsAreaGrad" x1="0" y1="0" x2="0" y2="1">
@@ -1186,10 +1638,14 @@ export default function DashboardMonitor({
                 </defs>
                 <CartesianGrid vertical={false} stroke="#F1F5F9" />
                 <XAxis
-                  dataKey="hora"
-                  minTickGap={42}
+                  dataKey="timestampMs"
+                  type="number"
+                  scale="time"
+                  domain={['dataMin', 'dataMax']}
+                  tickFormatter={formatChartAxisTick}
+                  minTickGap={48}
                   dy={8}
-                  tick={{ fill: '#64748B', fontSize: 12 }}
+                  tick={{ fill: '#64748B', fontSize: 11 }}
                   axisLine={false}
                   tickLine={false}
                 />
@@ -1208,18 +1664,109 @@ export default function DashboardMonitor({
                     strokeOpacity={0}
                   />
                 )}
-                <Tooltip
-                  content={<TelemetryTooltip thresholds={referenceThresholds} />}
-                />
+                {referenceThresholds && (
+                  <ReferenceLine
+                    y={referenceThresholds.umbralMin}
+                    stroke="#00753A"
+                    strokeOpacity={0.45}
+                    strokeDasharray="4 4"
+                    label={{
+                      value: `Mín ${referenceThresholds.umbralMin}`,
+                      position: 'insideBottomLeft',
+                      fill: '#1B432C',
+                      fontSize: 10,
+                    }}
+                  />
+                )}
+                {referenceThresholds && (
+                  <ReferenceLine
+                    y={referenceThresholds.umbralMax}
+                    stroke="#00753A"
+                    strokeOpacity={0.45}
+                    strokeDasharray="4 4"
+                    label={{
+                      value: `Máx ${referenceThresholds.umbralMax}`,
+                      position: 'insideTopLeft',
+                      fill: '#1B432C',
+                      fontSize: 10,
+                    }}
+                  />
+                )}
+                <Tooltip content={<TelemetryTooltip />} />
                 <Area
                   type="monotone"
                   dataKey="valor"
                   stroke="#00753A"
                   strokeWidth={2.5}
                   fill="url(#aquaplantsAreaGrad)"
-                  dot={false}
+                  connectNulls={false}
+                  dot={(dotProps) => {
+                    const { cx, cy, payload, index } = dotProps as {
+                      cx?: number;
+                      cy?: number;
+                      payload?: ChartPoint;
+                      index?: number;
+                    };
+                    if (
+                      typeof cx !== 'number' ||
+                      typeof cy !== 'number' ||
+                      !payload ||
+                      payload.valor === null
+                    ) {
+                      return <g key={`empty-${index ?? 0}`} />;
+                    }
+                    if (payload.severity === 'critica') {
+                      return (
+                        <circle
+                          key={`dot-${index}`}
+                          cx={cx}
+                          cy={cy}
+                          r={4.5}
+                          fill="#DC2626"
+                          stroke="#FFFFFF"
+                          strokeWidth={1.5}
+                        />
+                      );
+                    }
+                    if (payload.severity === 'advertencia') {
+                      return (
+                        <circle
+                          key={`dot-${index}`}
+                          cx={cx}
+                          cy={cy}
+                          r={4}
+                          fill="#D97706"
+                          stroke="#FFFFFF"
+                          strokeWidth={1.5}
+                        />
+                      );
+                    }
+                    if (payload.isIsolated) {
+                      return (
+                        <circle
+                          key={`dot-${index}`}
+                          cx={cx}
+                          cy={cy}
+                          r={3.5}
+                          fill="#00753A"
+                          stroke="#FFFFFF"
+                          strokeWidth={1.5}
+                        />
+                      );
+                    }
+                    return <g key={`hidden-${index ?? 0}`} />;
+                  }}
                   activeDot={{ r: 5, fill: '#00753A', stroke: '#FFFFFF', strokeWidth: 2 }}
                 />
+                {realChartPointsCount > 20 && (
+                  <Brush
+                    dataKey="timestampMs"
+                    height={24}
+                    stroke="#00753A"
+                    fill="#F4F6F5"
+                    tickFormatter={formatChartAxisTick}
+                  />
+                )}
               </AreaChart>
             </ResponsiveContainer>
           </div>
