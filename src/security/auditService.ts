@@ -39,6 +39,11 @@ function notifyLocalListeners(): void {
   localListeners.forEach((listener) => listener(snapshot));
 }
 
+/**
+ * Registra un evento en el buffer local en memoria.
+ * @deprecated Para eventos autenticados y `LOGIN_FALLIDO`, usar el backend centralizado con HMAC-SHA-256;
+ * se mantiene únicamente como respaldo de emergencia si el servidor no responde.
+ */
 function recordLocalAuditEvent(entry: AuditLogEntry): void {
   localAuditEvents = [entry, ...localAuditEvents].slice(0, MAX_LOCAL_EVENTS);
   notifyLocalListeners();

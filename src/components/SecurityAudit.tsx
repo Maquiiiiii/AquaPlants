@@ -54,6 +54,8 @@ const ACTION_LABELS: Record<string, string> = {
   GENERAR_INFORME_GESTION: 'Emisión de informe',
   ROTACION_CLAVE_MAESTRA: 'Rotación de clave maestra',
   CAMBIO_ROL_USUARIO: 'Cambio de rol de usuario',
+  ACTUALIZAR_ASIGNACIONES_USUARIO: 'Actualización de asignaciones',
+  CUENTA_BLOQUEADA: 'Cuenta bloqueada por fuerza bruta',
 };
 
 const MONTH_NAMES_ES = [
@@ -94,7 +96,7 @@ function formatAuditDetail(detalle: string): string {
 const PAGE_SIZE = 10;
 
 function getActionBadgeClass(accion: string): string {
-  if (accion.includes('FALLID') || accion.includes('ELIMINAR')) {
+  if (accion.includes('FALLID') || accion.includes('ELIMINAR') || accion.includes('BLOQUE')) {
     return 'bg-[#FDF7F7] text-[#9E2A2B]';
   }
   if (

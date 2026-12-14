@@ -199,6 +199,66 @@ export async function verifyAuditLogSignatures(
   return response.results;
 }
 
+export interface AccountLockoutStatus {
+  locked: boolean;
+  remainingSeconds: number;
+  failedAttempts: number;
+  maxAttempts: number;
+}
+
+async function callPublicAuthApi<TResponse>(
+  path: string,
+  body: unknown,
+): Promise<TResponse | null> {
+  const baseUrl = getCryptoApiBaseUrl();
+  let response: Response;
+  try {
+    response = await fetch(`${baseUrl}${path}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  } catch {
+    return null;
+  }
+
+  const data = (await response.json().catch(() => null)) as
+    | (TResponse & { error?: string })
+    | null;
+
+  if (response.status === 429) {
+    throw new Error(
+      data?.error || 'Demasiadas solicitudes desde esta IP. Intenta nuevamente más tarde.',
+    );
+  }
+
+  if (!response.ok || !data) {
+    return null;
+  }
+
+  return data;
+}
+
+export async function checkAccountLoginStatus(
+  email: string,
+): Promise<AccountLockoutStatus | null> {
+  return callPublicAuthApi<AccountLockoutStatus>('/api/auth/login-status', { email });
+}
+
+export async function reportAccountLoginFailure(
+  email: string,
+  reason: string,
+): Promise<AccountLockoutStatus | null> {
+  return callPublicAuthApi<AccountLockoutStatus>('/api/auth/login-failure', { email, reason });
+}
+
+export async function reportAccountLoginSuccess(): Promise<void> {
+  await callCryptoApi<{ ok: boolean }>('/api/auth/login-success', {
+    method: 'POST',
+    body: {},
+  });
+}
+
 /**
  * Genera el digest hexadecimal en minúsculas usando SHA-256.
  */

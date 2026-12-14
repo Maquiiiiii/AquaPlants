@@ -18,7 +18,12 @@ import {
 import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { auth, db, firebaseInitError, isFirebaseConfigured } from '../firebase/config';
 import { logAuditEvent } from '../security/auditService';
-import { sanitizeInput } from '../security/cryptoService';
+import {
+  checkAccountLoginStatus,
+  reportAccountLoginFailure,
+  reportAccountLoginSuccess,
+  sanitizeInput,
+} from '../security/cryptoService';
 import { USER_ROLES, type UserProfile, type UserRole } from '../types/auth';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
@@ -90,6 +95,15 @@ interface AuthContextValue {
   ) => Promise<void>;
   logout: () => Promise<void>;
   clearAuthError: () => void;
+}
+
+function formatRemainingLockout(seconds: number): string {
+  if (seconds < 60) {
+    return `${seconds} s`;
+  }
+  const mins = Math.floor(seconds / 60);
+  const secs = seconds % 60;
+  return secs > 0 ? `${mins} min ${secs} s` : `${mins} min`;
 }
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
@@ -266,9 +280,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
 
     try {
+      const preCheck = await checkAccountLoginStatus(cleanEmail);
+      if (preCheck?.locked) {
+        const lockMsg = `Cuenta bloqueada temporalmente por múltiples intentos fallidos. Intenta nuevamente en ${formatRemainingLockout(preCheck.remainingSeconds)}.`;
+        setAuthError(lockMsg);
+        throw new Error(lockMsg);
+      }
+
       const credential = await signInWithEmailAndPassword(auth, cleanEmail, password);
       const userProfile = await fetchUserProfile(credential.user.uid);
       setProfile(userProfile);
+
+      try {
+        await reportAccountLoginSuccess();
+      } catch {
+        // No bloquear inicio de sesión si falla la limpieza de contador
+      }
 
       await logAuditEvent({
         uid: credential.user.uid,
@@ -279,17 +306,37 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       });
     } catch (error) {
       const msg = mapFirebaseError(error);
-      setAuthError(msg);
+      if (msg.includes('Cuenta bloqueada temporalmente') || msg.includes('Demasiadas solicitudes')) {
+        setAuthError(msg);
+        throw new Error(msg);
+      }
 
-      await logAuditEvent({
-        uid: 'NO_AUTENTICADO',
-        email: cleanEmail,
-        rol: 'No autenticado',
-        accion: 'LOGIN_FALLIDO',
-        detalle: `Intento fallido de inicio de sesión: ${msg}`,
-      });
+      let finalMsg = msg;
+      try {
+        const failureStatus = await reportAccountLoginFailure(cleanEmail, msg);
+        if (failureStatus) {
+          if (failureStatus.locked) {
+            finalMsg = `Demasiados intentos fallidos (${failureStatus.failedAttempts}/${failureStatus.maxAttempts}). Cuenta bloqueada por ${formatRemainingLockout(failureStatus.remainingSeconds)}.`;
+          } else {
+            const remaining = Math.max(0, failureStatus.maxAttempts - failureStatus.failedAttempts);
+            finalMsg = `${msg} (Intentos restantes: ${remaining} de ${failureStatus.maxAttempts}).`;
+          }
+        } else {
+          // Respaldo de emergencia en buffer local si el microservicio no responde
+          await logAuditEvent({
+            uid: 'NO_AUTENTICADO',
+            email: cleanEmail,
+            rol: 'No autenticado',
+            accion: 'LOGIN_FALLIDO',
+            detalle: `Intento fallido de inicio de sesión: ${msg}`,
+          });
+        }
+      } catch (rateLimitErr) {
+        finalMsg = rateLimitErr instanceof Error ? rateLimitErr.message : msg;
+      }
 
-      throw new Error(msg);
+      setAuthError(finalMsg);
+      throw new Error(finalMsg);
     }
   }, []);
 
