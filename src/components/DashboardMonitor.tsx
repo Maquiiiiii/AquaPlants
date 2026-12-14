@@ -11,6 +11,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Cpu,
+  Droplets,
   Edit3,
   FilterX,
   Sprout,
@@ -57,10 +58,12 @@ import {
   type TipoVariable,
 } from '../types/domain';
 import {
+  calculateVpd,
   computeSystemComplianceRows,
   computeWaterFlowCorrelation,
   getPeriodBounds,
   type AnalyticsPeriod,
+  type VpdResult,
 } from '../utils/analytics';
 import {
   CLOCK_SYNC_INTERVAL_MS,
@@ -431,6 +434,47 @@ export default function DashboardMonitor({
     };
   }, [instalaciones, cultivos, sensores, alertas, clockTickMs, serverOffsetMs]);
 
+  const currentVpd = useMemo<{
+    vpd: VpdResult;
+    temp: number;
+    hum: number;
+  } | null>(() => {
+    const bySystem = new Map<string, { temp?: number; hum?: number }>();
+
+    for (const m of mediciones) {
+      if (filterSistema !== 'Todas' && m.id_sistema !== filterSistema) continue;
+      if (m.tipo_variable !== 'temperatura' && m.tipo_variable !== 'humedad') continue;
+
+      const entry = bySystem.get(m.id_sistema) ?? {};
+      if (
+        m.tipo_variable === 'temperatura' &&
+        entry.temp === undefined &&
+        Number.isFinite(m.valor) &&
+        m.valor > -237.3
+      ) {
+        entry.temp = m.valor;
+      } else if (
+        m.tipo_variable === 'humedad' &&
+        entry.hum === undefined &&
+        Number.isFinite(m.valor) &&
+        m.valor >= 0 &&
+        m.valor <= 100
+      ) {
+        entry.hum = m.valor;
+      }
+      bySystem.set(m.id_sistema, entry);
+
+      if (entry.temp !== undefined && entry.hum !== undefined) {
+        const vpd = calculateVpd(entry.temp, entry.hum);
+        if (vpd) {
+          return { vpd, temp: entry.temp, hum: entry.hum };
+        }
+      }
+    }
+
+    return null;
+  }, [mediciones, filterSistema]);
+
   const { periodMediciones, periodError } = useMemo(() => {
     if (!isManagementAnalytics) {
       return { periodMediciones: mediciones, periodError: null as string | null };
@@ -774,10 +818,10 @@ export default function DashboardMonitor({
         </p>
       )}
 
-      {/* 1. GRILLA DE 4 KPIs EN SUPERFICIES TONALES PASTEL */}
+      {/* 1. GRILLA DE 5 KPIs EN SUPERFICIES TONALES PASTEL */}
       {initialLoading ? (
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:gap-6 xl:grid-cols-4">
-          {[1, 2, 3, 4].map((idx) => (
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:gap-6 xl:grid-cols-5">
+          {[1, 2, 3, 4, 5].map((idx) => (
             <div
               key={idx}
               className="h-36 animate-pulse rounded-3xl bg-slate-200/70 p-5"
@@ -785,7 +829,7 @@ export default function DashboardMonitor({
           ))}
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:gap-6 xl:grid-cols-4">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:gap-6 xl:grid-cols-5">
           {/* KPI 1: Instalaciones Activas */}
           <button
             type="button"
@@ -903,6 +947,63 @@ export default function DashboardMonitor({
               </span>
             </p>
           </button>
+
+          {/* KPI 5: DPV Actual (kPa) */}
+          {(() => {
+            const status = currentVpd?.vpd.status;
+            const cardTone =
+              status === 'optimo'
+                ? 'bg-[#E2EFE6] text-[#1B432C]'
+                : status === 'estres_hidrico'
+                  ? 'bg-[#FDF7F7] text-[#9E2A2B]'
+                  : status === 'riesgo_fungico' || status === 'demanda_alta'
+                    ? 'bg-[#F3E5D8] text-[#5C3419]'
+                    : 'bg-[#F4F6F5] text-slate-700';
+            const badgeTone =
+              status === 'optimo'
+                ? 'bg-[#C9E0D1] text-[#1B432C]'
+                : status === 'estres_hidrico'
+                  ? 'bg-[#FAD5CE] text-[#5C1D16]'
+                  : status === 'riesgo_fungico' || status === 'demanda_alta'
+                    ? 'bg-[#E6CEB8] text-[#5C3419]'
+                    : 'bg-slate-200/80 text-slate-600';
+
+            return (
+              <div className={`w-full rounded-3xl p-5 text-left ${cardTone}`}>
+                <div className="mb-6 flex items-center justify-between gap-2">
+                  <span
+                    className={`rounded-full px-3 py-1 text-xs font-semibold tracking-tight ${badgeTone}`}
+                  >
+                    {currentVpd ? currentVpd.vpd.label : 'Sin lecturas'}
+                  </span>
+                  <span
+                    className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full ${badgeTone}`}
+                  >
+                    <Droplets className="h-4 w-4" strokeWidth={2} />
+                  </span>
+                </div>
+                <p className="text-base font-semibold tracking-tight">DPV Actual (kPa)</p>
+                {currentVpd ? (
+                  <>
+                    <p className="mt-1 text-3xl font-bold tracking-tight tabular-nums">
+                      {currentVpd.vpd.kpa.toFixed(2)}{' '}
+                      <span className="text-sm font-medium opacity-75">kPa</span>
+                    </p>
+                    <p className="mt-1 text-xs font-medium opacity-80 tabular-nums">
+                      T: {currentVpd.temp} °C · HR: {currentVpd.hum} %
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <p className="mt-1 text-xl font-bold tracking-tight">No disponible</p>
+                    <p className="mt-1 text-xs font-medium opacity-80">
+                      Requiere sensores de Temperatura y Humedad con lecturas
+                    </p>
+                  </>
+                )}
+              </div>
+            );
+          })()}
         </div>
       )}
 
