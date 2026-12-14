@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Check,
   CheckCircle2,
@@ -13,8 +13,9 @@ import {
   UserCheck,
   X,
 } from 'lucide-react';
+import type { DocumentData, QueryDocumentSnapshot } from 'firebase/firestore';
 import {
-  subscribeAuditLogs,
+  fetchAuditLogsPage,
   subscribeLocalAuditEvents,
 } from '../security/auditService';
 import {
@@ -22,7 +23,7 @@ import {
   verifyTelemetrySignatures,
 } from '../security/cryptoService';
 import { subscribeInstalaciones } from '../services/crudService';
-import { subscribeMediciones } from '../services/iotService';
+import { fetchMedicionesPage } from '../services/iotService';
 import type { AuditLogEntry, UserProfile } from '../types/auth';
 import type { Instalacion, Medicion } from '../types/domain';
 import { formatVariableLabel } from '../utils/formatters';
@@ -122,24 +123,145 @@ export default function SecurityAudit({ profile }: SecurityAuditProps) {
   const [auditIntegrityMap, setAuditIntegrityMap] = useState<Record<string, boolean>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
+  const [auditCursor, setAuditCursor] = useState<QueryDocumentSnapshot<DocumentData> | null>(null);
+  const [hasMoreAudit, setHasMoreAudit] = useState(false);
+  const [loadingMoreAudit, setLoadingMoreAudit] = useState(false);
+
+  const [medCursor, setMedCursor] = useState<QueryDocumentSnapshot<DocumentData> | null>(null);
+  const [hasMoreMed, setHasMoreMed] = useState(false);
+  const [loadingMoreMed, setLoadingMoreMed] = useState(false);
+
   const [actionFilter, setActionFilter] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [currentPage, setCurrentPage] = useState<number>(1);
 
+  const verifyNewMedicionIds = useCallback(
+    async (ids: string[]) => {
+      if (ids.length === 0 || profile?.rol !== 'Administrador') return;
+      try {
+        const verified = await verifyTelemetrySignatures(ids);
+        setIntegrityMap((prev) => ({ ...prev, ...verified }));
+      } catch {
+        setIntegrityMap((prev) => ({
+          ...prev,
+          ...Object.fromEntries(ids.map((id) => [id, false])),
+        }));
+      }
+    },
+    [profile?.rol],
+  );
+
+  const verifyNewAuditIds = useCallback(
+    async (ids: string[]) => {
+      if (ids.length === 0 || profile?.rol !== 'Administrador') return;
+      try {
+        const verified = await verifyAuditLogSignatures(ids);
+        setAuditIntegrityMap((prev) => ({ ...prev, ...verified }));
+      } catch {
+        setAuditIntegrityMap((prev) => ({
+          ...prev,
+          ...Object.fromEntries(ids.map((id) => [id, false])),
+        }));
+      }
+    },
+    [profile?.rol],
+  );
+
   useEffect(() => {
     if (!profile) return;
-    const unsubLog = subscribeAuditLogs(null, setCloudLogs, setStreamError);
+    let cancelled = false;
     const unsubLocal = subscribeLocalAuditEvents(setLocalLogs);
     const unsubInst = subscribeInstalaciones(setInstalaciones, setStreamError, profile);
-    const unsubMed = subscribeMediciones(null, setMediciones, setStreamError, profile);
+
+    void (async () => {
+      try {
+        const [auditPage, medPage] = await Promise.all([
+          profile.rol === 'Administrador'
+            ? fetchAuditLogsPage(25, null)
+            : Promise.resolve({ items: [], nextCursor: null, hasMore: false }),
+          fetchMedicionesPage(25, null, profile),
+        ]);
+        if (cancelled) return;
+
+        setCloudLogs(auditPage.items);
+        setAuditCursor(auditPage.nextCursor);
+        setHasMoreAudit(auditPage.hasMore);
+
+        setMediciones(medPage.items);
+        setMedCursor(medPage.nextCursor);
+        setHasMoreMed(medPage.hasMore);
+
+        setIntegrityMap({});
+        setAuditIntegrityMap({});
+        void verifyNewMedicionIds(medPage.items.map((m) => m.id));
+        void verifyNewAuditIds(
+          auditPage.items.map((l) => l.id).filter((id): id is string => typeof id === 'string'),
+        );
+      } catch (err) {
+        if (!cancelled) {
+          setStreamError(
+            err instanceof Error ? err.message : 'Error cargando datos paginados de auditoría.',
+          );
+        }
+      }
+    })();
 
     return () => {
-      unsubLog();
+      cancelled = true;
       unsubLocal();
       unsubInst();
-      unsubMed();
     };
-  }, [profile]);
+  }, [profile, verifyNewAuditIds, verifyNewMedicionIds]);
+
+  async function handleLoadMoreMediciones() {
+    if (!profile || !medCursor || loadingMoreMed) return;
+    setLoadingMoreMed(true);
+    try {
+      const page = await fetchMedicionesPage(25, medCursor, profile);
+      const newIds: string[] = [];
+      setMediciones((prev) => {
+        const existingIds = new Set(prev.map((m) => m.id));
+        const appended = page.items.filter((m) => !existingIds.has(m.id));
+        appended.forEach((m) => newIds.push(m.id));
+        return [...prev, ...appended];
+      });
+      setMedCursor(page.nextCursor);
+      setHasMoreMed(page.hasMore);
+      if (newIds.length > 0) {
+        await verifyNewMedicionIds(newIds);
+      }
+    } catch (err) {
+      setStreamError(err instanceof Error ? err.message : 'Error cargando más mediciones.');
+    } finally {
+      setLoadingMoreMed(false);
+    }
+  }
+
+  async function handleLoadMoreAuditLogs() {
+    if (!profile || !auditCursor || loadingMoreAudit) return;
+    setLoadingMoreAudit(true);
+    try {
+      const page = await fetchAuditLogsPage(25, auditCursor);
+      const newIds: string[] = [];
+      setCloudLogs((prev) => {
+        const existingIds = new Set(prev.map((l) => l.id));
+        const appended = page.items.filter((l) => !l.id || !existingIds.has(l.id));
+        appended.forEach((l) => {
+          if (l.id) newIds.push(l.id);
+        });
+        return [...prev, ...appended];
+      });
+      setAuditCursor(page.nextCursor);
+      setHasMoreAudit(page.hasMore);
+      if (newIds.length > 0) {
+        await verifyNewAuditIds(newIds);
+      }
+    } catch (err) {
+      setStreamError(err instanceof Error ? err.message : 'Error cargando más eventos.');
+    } finally {
+      setLoadingMoreAudit(false);
+    }
+  }
 
   const { auditLogs, localOnlyIds } = useMemo(() => {
     const cloudIds = new Set(cloudLogs.map((l) => l.id));
@@ -158,62 +280,6 @@ export default function SecurityAudit({ profile }: SecurityAuditProps) {
     merged.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
     return { auditLogs: merged, localOnlyIds: localIds };
   }, [cloudLogs, localLogs]);
-
-  useEffect(() => {
-    let cancelled = false;
-    async function verifyRecent() {
-      if (mediciones.length === 0) {
-        if (!cancelled) setIntegrityMap({});
-        return;
-      }
-      if (profile?.rol !== 'Administrador') {
-        return;
-      }
-      try {
-        const ids = mediciones.slice(0, 200).map((m) => m.id);
-        const verified = await verifyTelemetrySignatures(ids);
-        if (!cancelled) {
-          setIntegrityMap(verified);
-        }
-      } catch {
-        if (!cancelled) {
-          setIntegrityMap(Object.fromEntries(mediciones.map((m) => [m.id, false])));
-        }
-      }
-    }
-    void verifyRecent();
-    return () => {
-      cancelled = true;
-    };
-  }, [mediciones, profile?.rol]);
-
-  useEffect(() => {
-    let cancelled = false;
-    async function verifyAuditLogs() {
-      const ids = cloudLogs
-        .slice(0, 200)
-        .map((l) => l.id)
-        .filter((id): id is string => typeof id === 'string' && id.length > 0);
-      if (ids.length === 0 || profile?.rol !== 'Administrador') {
-        if (!cancelled) setAuditIntegrityMap({});
-        return;
-      }
-      try {
-        const verified = await verifyAuditLogSignatures(ids);
-        if (!cancelled) {
-          setAuditIntegrityMap(verified);
-        }
-      } catch {
-        if (!cancelled) {
-          setAuditIntegrityMap(Object.fromEntries(ids.map((id) => [id, false])));
-        }
-      }
-    }
-    void verifyAuditLogs();
-    return () => {
-      cancelled = true;
-    };
-  }, [cloudLogs, profile?.rol]);
 
   const verifiedCount = useMemo(
     () => mediciones.filter((m) => integrityMap[m.id] !== false).length,
@@ -495,6 +561,18 @@ export default function SecurityAudit({ profile }: SecurityAuditProps) {
                   </div>
                 );
               })}
+              {hasMoreMed && (
+                <div className="pt-2 text-center">
+                  <button
+                    type="button"
+                    disabled={loadingMoreMed}
+                    onClick={() => void handleLoadMoreMediciones()}
+                    className="inline-flex items-center gap-2 rounded-full bg-[#F4F6F5] px-4 py-2 text-xs font-semibold text-[#1B432C] transition-colors hover:bg-[#E2EFE6] disabled:opacity-50"
+                  >
+                    {loadingMoreMed ? 'Cargando...' : 'Cargar más mediciones'}
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -685,6 +763,16 @@ export default function SecurityAudit({ profile }: SecurityAuditProps) {
                   Siguiente
                   <ChevronRight className="h-3.5 w-3.5" />
                 </button>
+                {hasMoreAudit && (
+                  <button
+                    type="button"
+                    disabled={loadingMoreAudit}
+                    onClick={() => void handleLoadMoreAuditLogs()}
+                    className="inline-flex items-center gap-1 rounded-full border-0 bg-[#E2EFE6] px-3.5 py-1.5 text-xs font-semibold text-[#1B432C] transition-colors hover:bg-[#C9E0D1] disabled:opacity-50"
+                  >
+                    {loadingMoreAudit ? 'Cargando...' : 'Cargar más'}
+                  </button>
+                )}
               </div>
             </div>
           );

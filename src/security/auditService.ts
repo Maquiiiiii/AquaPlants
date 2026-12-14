@@ -1,9 +1,13 @@
 import {
   collection,
+  getDocs,
   limit,
   onSnapshot,
   orderBy,
   query,
+  startAfter,
+  type DocumentData,
+  type QueryDocumentSnapshot,
   type Unsubscribe,
 } from 'firebase/firestore';
 import { auth, db } from '../firebase/config';
@@ -120,6 +124,62 @@ export async function logAuditEvent(
       note: `Persistencia diferida a buffer local: ${message}`,
     };
   }
+}
+
+export interface AuditLogsPage {
+  items: AuditLogEntry[];
+  nextCursor: QueryDocumentSnapshot<DocumentData> | null;
+  hasMore: boolean;
+}
+
+/**
+ * Obtiene una página de `audit_logs` ordenada por `timestamp` descendente usando cursor `startAfter`.
+ */
+export async function fetchAuditLogsPage(
+  pageSize = 25,
+  cursor?: QueryDocumentSnapshot<DocumentData> | null,
+): Promise<AuditLogsPage> {
+  if (!db) {
+    throw new Error('Firestore no está configurado.');
+  }
+
+  const safeLimit = Math.max(1, Math.min(pageSize, 100));
+  const q = cursor
+    ? query(
+        collection(db, AUDIT_COLLECTION),
+        orderBy('timestamp', 'desc'),
+        startAfter(cursor),
+        limit(safeLimit + 1),
+      )
+    : query(
+        collection(db, AUDIT_COLLECTION),
+        orderBy('timestamp', 'desc'),
+        limit(safeLimit + 1),
+      );
+
+  const snapshot = await getDocs(q);
+  const hasMore = snapshot.docs.length > safeLimit;
+  const pageDocs = hasMore ? snapshot.docs.slice(0, safeLimit) : snapshot.docs;
+
+  const items: AuditLogEntry[] = pageDocs.map((docSnap) => {
+    const data = docSnap.data();
+    return {
+      id: docSnap.id,
+      uid: String(data.uid ?? ''),
+      email: String(data.email ?? ''),
+      rol: (data.rol as AuditLogEntry['rol']) ?? 'No autenticado',
+      accion: String(data.accion ?? ''),
+      detalle: String(data.detalle ?? ''),
+      timestamp: String(data.timestamp ?? ''),
+      hash_evento: String(data.hash_evento ?? ''),
+    };
+  });
+
+  return {
+    items,
+    nextCursor: pageDocs.length > 0 ? pageDocs[pageDocs.length - 1] : null,
+    hasMore,
+  };
 }
 
 /**

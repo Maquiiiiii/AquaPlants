@@ -1,19 +1,25 @@
 import {
   collection,
   doc,
+  getDocs,
   limit,
   onSnapshot,
   orderBy,
   query,
+  startAfter,
   updateDoc,
   where,
+  type DocumentData,
+  type QueryDocumentSnapshot,
   type Unsubscribe,
 } from 'firebase/firestore';
 import { db } from '../firebase/config';
 import { logAuditEvent } from '../security/auditService';
 import {
+  ingestTelemetryBatchWithMetrics,
   ingestTelemetryMeasurements,
   sanitizeInput,
+  type TelemetryIngestInput,
 } from '../security/cryptoService';
 import {
   decryptOfflinePayload,
@@ -39,11 +45,19 @@ const OFFLINE_QUEUE_STORAGE_KEY = 'aquaplants_offline_queue_v1';
 const STRESS_TEST_TOTAL = 50;
 
 interface OfflineMedicionPayload {
+  client_event_id?: string;
   id_sistema: string;
   id_dispositivo: string;
   id_sensor: string;
   valor: number;
   timestamp: string;
+}
+
+function generateClientEventId(): string {
+  if (typeof globalThis.crypto?.randomUUID === 'function') {
+    return globalThis.crypto.randomUUID();
+  }
+  return `evt-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
 }
 
 export interface ProcesarMedicionInput {
@@ -151,6 +165,7 @@ export async function encolarMedicionOffline(
   }
 
   const payload: OfflineMedicionPayload = {
+    client_event_id: generateClientEventId(),
     id_sistema: sensor.id_sistema,
     id_dispositivo: sensor.id_dispositivo,
     id_sensor: sensor.id_sensor,
@@ -174,9 +189,8 @@ export async function sincronizarColaOffline(
     return { sincronizadas: 0, fallidas: 0, alertasGeneradas: 0 };
   }
 
-  let sincronizadas = 0;
-  let fallidas = 0;
-  let alertasGeneradas = 0;
+  const validInputs: TelemetryIngestInput[] = [];
+  const validCiphers: string[] = [];
   const remainingFailed: string[] = [];
 
   for (const cipherPayload of queue) {
@@ -193,20 +207,36 @@ export async function sincronizarColaOffline(
         throw new Error('Payload offline descifrado inválido.');
       }
 
-      const result = await procesarMedicion({
+      validInputs.push({
         id_sensor: parsed.id_sensor,
         valor: parsed.valor,
         timestamp: parsed.timestamp,
         estado_conexion: 'Sincronizado Offline',
+        client_event_id:
+          typeof parsed.client_event_id === 'string' && parsed.client_event_id.length > 0
+            ? parsed.client_event_id
+            : `${parsed.id_sensor}|${parsed.timestamp}|${parsed.valor}`,
       });
-
-      sincronizadas += 1;
-      if (result.alertaCreada) {
-        alertasGeneradas += 1;
-      }
+      validCiphers.push(cipherPayload);
     } catch {
-      fallidas += 1;
       remainingFailed.push(cipherPayload);
+    }
+  }
+
+  let sincronizadas = 0;
+  let fallidas = remainingFailed.length;
+  let alertasGeneradas = 0;
+  let deduplicadas = 0;
+
+  if (validInputs.length > 0) {
+    try {
+      const { metrics } = await ingestTelemetryBatchWithMetrics<ProcesarMedicionResult>(validInputs);
+      sincronizadas = metrics.inserted;
+      deduplicadas = metrics.deduplicated;
+      alertasGeneradas = metrics.alertsCreated;
+    } catch {
+      fallidas += validCiphers.length;
+      remainingFailed.push(...validCiphers);
     }
   }
 
@@ -217,14 +247,14 @@ export async function sincronizarColaOffline(
     email: actor.email,
     rol: actor.rol,
     accion: 'SINCRONIZACION_OFFLINE',
-    detalle: `Sincronización offline completada: ${sincronizadas} exitosas, ${fallidas} fallidas, ${alertasGeneradas} alertas generadas`,
+    detalle: `Sincronización offline completada: ${sincronizadas} insertadas, ${deduplicadas} deduplicadas, ${fallidas} fallidas, ${alertasGeneradas} alertas`,
   });
 
-  return { sincronizadas, fallidas, alertasGeneradas };
+  return { sincronizadas: sincronizadas + deduplicadas, fallidas, alertasGeneradas };
 }
 
 // ============================================================================
-// PRUEBA DE ESTRÉS (50 MEDICIONES CONSECUTIVAS)
+// PRUEBA DE ESTRÉS (50 MEDICIONES CONSECUTIVAS EN LOTE WRITEBATCH)
 // ============================================================================
 
 export async function ejecutarPruebaEstres(
@@ -233,36 +263,37 @@ export async function ejecutarPruebaEstres(
   onProgress?: (completadas: number, total: number) => void,
 ): Promise<StressTestResult> {
   const startMs = performance.now();
-  let exitosas = 0;
-  let fallidas = 0;
-  let alertasGeneradas = 0;
-
   const range = Math.max(sensor.umbral_max - sensor.umbral_min, 1);
+  const baseEpoch = Date.now();
 
-  for (let i = 0; i < STRESS_TEST_TOTAL; i += 1) {
-    // Cada 10ª medición simula un pico fuera de rango para ejercitar el motor de alertas
+  const batchInputs: TelemetryIngestInput[] = Array.from({ length: STRESS_TEST_TOTAL }, (_, i) => {
     const isOutOfRange = (i + 1) % 10 === 0;
     const simulatedRaw = isOutOfRange
       ? sensor.umbral_max + Math.max(range * 0.3, 1)
       : sensor.umbral_min + ((i % 9) + 1) * (range / 10);
-    const valor = Number(simulatedRaw.toFixed(2));
 
-    try {
-      const result = await procesarMedicion({
-        id_sensor: sensor.id_sensor,
-        valor,
-        estado_conexion: 'En línea',
-      });
-      exitosas += 1;
-      if (result.alertaCreada) {
-        alertasGeneradas += 1;
-      }
-    } catch {
-      fallidas += 1;
-    }
+    return {
+      id_sensor: sensor.id_sensor,
+      valor: Number(simulatedRaw.toFixed(2)),
+      timestamp: new Date(baseEpoch + i).toISOString(),
+      estado_conexion: 'En línea',
+      client_event_id: generateClientEventId(),
+    };
+  });
 
-    onProgress?.(i + 1, STRESS_TEST_TOTAL);
+  let exitosas = 0;
+  let fallidas = 0;
+  let alertasGeneradas = 0;
+
+  try {
+    const { metrics } = await ingestTelemetryBatchWithMetrics<ProcesarMedicionResult>(batchInputs);
+    exitosas = metrics.inserted + metrics.deduplicated;
+    alertasGeneradas = metrics.alertsCreated;
+  } catch {
+    fallidas = STRESS_TEST_TOTAL;
   }
+
+  onProgress?.(STRESS_TEST_TOTAL, STRESS_TEST_TOTAL);
 
   const tiempoTotalMs = Number((performance.now() - startMs).toFixed(2));
   const latenciaPromedioMs = Number((tiempoTotalMs / STRESS_TEST_TOTAL).toFixed(2));
@@ -272,7 +303,7 @@ export async function ejecutarPruebaEstres(
     email: actor.email,
     rol: actor.rol,
     accion: 'PRUEBA_ESTRES_IOT',
-    detalle: `Prueba estrés (${STRESS_TEST_TOTAL} mediciones) en ${sensor.id_sensor}: ${exitosas} OK, ${fallidas} fallidas, ${alertasGeneradas} alertas, ${tiempoTotalMs} ms`,
+    detalle: `Prueba estrés (${STRESS_TEST_TOTAL} mediciones en lote) en ${sensor.id_sensor}: ${exitosas} OK, ${fallidas} fallidas, ${alertasGeneradas} alertas, ${tiempoTotalMs} ms`,
   });
 
   return {
@@ -456,6 +487,127 @@ export function subscribeAlertas(
 
   return () => {
     unsubs.forEach((unsub) => unsub());
+  };
+}
+
+export interface CursorPage<T> {
+  items: T[];
+  nextCursor: QueryDocumentSnapshot<DocumentData> | null;
+  hasMore: boolean;
+}
+
+function mapMedicionDoc(docSnap: QueryDocumentSnapshot<DocumentData>): Medicion {
+  const data = docSnap.data();
+  const tipo: TipoVariable = isValidEnum(data.tipo_variable, TIPOS_VARIABLE)
+    ? data.tipo_variable
+    : 'caudal';
+  const estado: EstadoMedicion = isValidEnum(data.estado_conexion, ESTADOS_MEDICION)
+    ? data.estado_conexion
+    : 'En línea';
+
+  return {
+    id: docSnap.id,
+    id_sistema: String(data.id_sistema ?? ''),
+    id_dispositivo: String(data.id_dispositivo ?? ''),
+    id_sensor: String(data.id_sensor ?? ''),
+    tipo_variable: tipo,
+    valor: Number(data.valor ?? 0),
+    unidad: String(data.unidad ?? ''),
+    timestamp: String(data.timestamp ?? ''),
+    estado_conexion: estado,
+    alerta: Boolean(data.alerta),
+    hash_integridad: String(data.hash_integridad ?? ''),
+  };
+}
+
+function mapAlertaDoc(docSnap: QueryDocumentSnapshot<DocumentData>): Alerta {
+  const data = docSnap.data();
+  const nivel: NivelAlerta = isValidEnum(data.nivel, NIVELES_ALERTA)
+    ? data.nivel
+    : 'Advertencia';
+  const estado: EstadoAlerta = isValidEnum(data.estado, ESTADOS_ALERTA)
+    ? data.estado
+    : 'Activa';
+
+  return {
+    id: docSnap.id,
+    id_sistema: String(data.id_sistema ?? ''),
+    id_sensor: String(data.id_sensor ?? ''),
+    tipo_variable: String(data.tipo_variable ?? ''),
+    valor_registrado: Number(data.valor_registrado ?? 0),
+    umbral_superado: String(data.umbral_superado ?? ''),
+    mensaje: String(data.mensaje ?? ''),
+    nivel,
+    estado,
+    timestamp: String(data.timestamp ?? ''),
+  };
+}
+
+export async function fetchMedicionesPage(
+  pageSize = 25,
+  cursor?: QueryDocumentSnapshot<DocumentData> | null,
+  accessScope?: AccessScope | null,
+): Promise<CursorPage<Medicion>> {
+  const firestore = requireFirestore();
+  const isAdminScope = !accessScope || accessScope.rol === 'Administrador';
+  const assignedSystems = isAdminScope ? [] : (accessScope?.instalaciones_asignadas ?? []);
+
+  if (!isAdminScope && assignedSystems.length === 0) {
+    return { items: [], nextCursor: null, hasMore: false };
+  }
+
+  const safeLimit = Math.max(1, Math.min(pageSize, 100));
+  const constraints = [
+    ...(!isAdminScope
+      ? [where('id_sistema', 'in', assignedSystems.slice(0, 30))]
+      : []),
+    orderBy('timestamp', 'desc'),
+    ...(cursor ? [startAfter(cursor)] : []),
+    limit(safeLimit + 1),
+  ];
+
+  const snap = await getDocs(query(collection(firestore, 'mediciones'), ...constraints));
+  const hasMore = snap.docs.length > safeLimit;
+  const pageDocs = hasMore ? snap.docs.slice(0, safeLimit) : snap.docs;
+
+  return {
+    items: pageDocs.map(mapMedicionDoc),
+    nextCursor: pageDocs.length > 0 ? pageDocs[pageDocs.length - 1] : null,
+    hasMore,
+  };
+}
+
+export async function fetchAlertasPage(
+  pageSize = 25,
+  cursor?: QueryDocumentSnapshot<DocumentData> | null,
+  accessScope?: AccessScope | null,
+): Promise<CursorPage<Alerta>> {
+  const firestore = requireFirestore();
+  const isAdminScope = !accessScope || accessScope.rol === 'Administrador';
+  const assignedSystems = isAdminScope ? [] : (accessScope?.instalaciones_asignadas ?? []);
+
+  if (!isAdminScope && assignedSystems.length === 0) {
+    return { items: [], nextCursor: null, hasMore: false };
+  }
+
+  const safeLimit = Math.max(1, Math.min(pageSize, 100));
+  const constraints = [
+    ...(!isAdminScope
+      ? [where('id_sistema', 'in', assignedSystems.slice(0, 30))]
+      : []),
+    orderBy('timestamp', 'desc'),
+    ...(cursor ? [startAfter(cursor)] : []),
+    limit(safeLimit + 1),
+  ];
+
+  const snap = await getDocs(query(collection(firestore, 'alertas'), ...constraints));
+  const hasMore = snap.docs.length > safeLimit;
+  const pageDocs = hasMore ? snap.docs.slice(0, safeLimit) : snap.docs;
+
+  return {
+    items: pageDocs.map(mapAlertaDoc),
+    nextCursor: pageDocs.length > 0 ? pageDocs[pageDocs.length - 1] : null,
+    hasMore,
   };
 }
 

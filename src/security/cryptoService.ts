@@ -141,18 +141,45 @@ export interface TelemetryIngestInput {
   valor: number;
   timestamp?: string;
   estado_conexion?: 'En línea' | 'Sincronizado Offline';
+  client_event_id?: string;
+}
+
+export interface IngestBatchMetrics {
+  elapsedMs: number;
+  avgMsPerReading: number;
+  inserted: number;
+  deduplicated: number;
+  alertsCreated: number;
+}
+
+export async function ingestTelemetryBatchWithMetrics<TResult>(
+  measurements: TelemetryIngestInput[],
+): Promise<{ results: TResult[]; metrics: IngestBatchMetrics }> {
+  if (measurements.length === 0) {
+    return {
+      results: [],
+      metrics: {
+        elapsedMs: 0,
+        avgMsPerReading: 0,
+        inserted: 0,
+        deduplicated: 0,
+        alertsCreated: 0,
+      },
+    };
+  }
+  return callCryptoApi<{ results: TResult[]; metrics: IngestBatchMetrics }>(
+    '/api/telemetry/ingest',
+    {
+      method: 'POST',
+      body: { measurements },
+    },
+  );
 }
 
 export async function ingestTelemetryMeasurements<TResult>(
   measurements: TelemetryIngestInput[],
 ): Promise<TResult[]> {
-  if (measurements.length === 0) {
-    return [];
-  }
-  const response = await callCryptoApi<{ results: TResult[] }>('/api/telemetry/ingest', {
-    method: 'POST',
-    body: { measurements },
-  });
+  const response = await ingestTelemetryBatchWithMetrics<TResult>(measurements);
   return response.results;
 }
 
