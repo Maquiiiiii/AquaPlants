@@ -127,6 +127,43 @@ service cloud.firestore {
         && value.size() <= maxLen;
     }
 
+    function isValidIsoTimestamp(value) {
+      return value is string
+        && value.matches('^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,3})?(Z|[+-]\\d{2}:\\d{2})$');
+    }
+
+    function isValidDateOrIsoTimestamp(value) {
+      return value is string
+        && (value.matches('^\\d{4}-\\d{2}-\\d{2}$') || isValidIsoTimestamp(value));
+    }
+
+    function isValidVariableType(tipo) {
+      return tipo in ['caudal', 'nutrientes', 'consumo_hidrico', 'fotoperiodo', 'temperatura'];
+    }
+
+    function isValidUnitForVariable(tipo, unidad) {
+      return (tipo == 'caudal' && unidad in ['L/min'])
+        || (tipo == 'nutrientes' && unidad in ['ppm', 'mS/cm'])
+        || (tipo == 'consumo_hidrico' && unidad in ['L'])
+        || (tipo == 'fotoperiodo' && unidad in ['horas', 'h', 'hrs'])
+        || (tipo == 'temperatura' && unidad in ['°C']);
+    }
+
+    function isValidPhysicalRange(tipo, value) {
+      return value is number && (
+        (tipo == 'caudal' && value >= 0 && value <= 500)
+        || (tipo == 'nutrientes' && value >= 0 && value <= 5000)
+        || (tipo == 'consumo_hidrico' && value >= 0 && value <= 50000)
+        || (tipo == 'fotoperiodo' && value >= 0 && value <= 24)
+        || (tipo == 'temperatura' && value >= -10 && value <= 60)
+      );
+    }
+
+    function instalacionExists(idSistema) {
+      return isValidNonEmptyString(idSistema, 1, 100)
+        && exists(/databases/$(database)/documents/instalaciones/$(idSistema));
+    }
+
     // ===============================================================
     // Domain Validators (Module 2)
     // ===============================================================
@@ -153,7 +190,7 @@ service cloud.firestore {
         && isValidNonEmptyString(data.ubicacion_cifrada, 1, 1000)
         && isValidNonEmptyString(data.token_dispositivo_cifrado, 1, 1000)
         && data.estado_conexion in ['En línea', 'Desconectado']
-        && isValidNonEmptyString(data.ultima_comunicacion, 1, 64);
+        && isValidIsoTimestamp(data.ultima_comunicacion);
     }
 
     function isValidCultivo(data) {
@@ -172,9 +209,9 @@ service cloud.firestore {
           'estado'
         ])
         && isValidNonEmptyString(data.id_cultivo, 1, 100)
-        && data.id_sistema is string && data.id_sistema.size() <= 100
+        && instalacionExists(data.id_sistema)
         && isValidNonEmptyString(data.nombre_planta, 1, 150)
-        && isValidNonEmptyString(data.fecha_siembra, 1, 64)
+        && isValidDateOrIsoTimestamp(data.fecha_siembra)
         && data.estado in ['Activo', 'En cosecha', 'Inactivo'];
     }
 
@@ -200,12 +237,12 @@ service cloud.firestore {
           'estado'
         ])
         && isValidNonEmptyString(data.id_sensor, 1, 100)
-        && data.id_sistema is string && data.id_sistema.size() <= 100
+        && instalacionExists(data.id_sistema)
         && isValidNonEmptyString(data.id_dispositivo, 1, 100)
-        && data.tipo_variable in ['caudal', 'nutrientes', 'consumo_hidrico', 'fotoperiodo']
-        && isValidNonEmptyString(data.unidad, 1, 32)
-        && data.umbral_min is number
-        && data.umbral_max is number
+        && isValidVariableType(data.tipo_variable)
+        && isValidUnitForVariable(data.tipo_variable, data.unidad)
+        && isValidPhysicalRange(data.tipo_variable, data.umbral_min)
+        && isValidPhysicalRange(data.tipo_variable, data.umbral_max)
         && data.umbral_min < data.umbral_max
         && data.estado in ['Activo', 'Inactivo'];
     }
@@ -242,10 +279,10 @@ service cloud.firestore {
         && isValidNonEmptyString(data.id_sistema, 1, 100)
         && isValidNonEmptyString(data.id_dispositivo, 1, 100)
         && isValidNonEmptyString(data.id_sensor, 1, 100)
-        && data.tipo_variable in ['caudal', 'nutrientes', 'consumo_hidrico', 'fotoperiodo']
-        && data.valor is number
-        && isValidNonEmptyString(data.unidad, 1, 32)
-        && isValidNonEmptyString(data.timestamp, 1, 64)
+        && isValidVariableType(data.tipo_variable)
+        && isValidPhysicalRange(data.tipo_variable, data.valor)
+        && isValidUnitForVariable(data.tipo_variable, data.unidad)
+        && isValidIsoTimestamp(data.timestamp)
         && data.estado_conexion in ['En línea', 'Sincronizado Offline']
         && data.alerta is bool
         && data.hash_integridad is string
@@ -283,7 +320,7 @@ service cloud.firestore {
         && isValidNonEmptyString(data.mensaje, 1, 500)
         && data.nivel in ['Crítica', 'Advertencia']
         && data.estado in ['Activa', 'Resuelta']
-        && isValidNonEmptyString(data.timestamp, 1, 64);
+        && isValidIsoTimestamp(data.timestamp);
     }
 
     function isValidAlertaUpdate() {
@@ -313,7 +350,7 @@ service cloud.firestore {
         && request.resource.data.instalaciones_asignadas.size() == 0
         && request.resource.data.cultivos_asignados is list
         && request.resource.data.cultivos_asignados.size() == 0
-        && isValidNonEmptyString(request.resource.data.fecha_creacion, 1, 64);
+        && isValidIsoTimestamp(request.resource.data.fecha_creacion);
 
       // Solo Administrador puede modificar roles o asignaciones; un usuario propio no puede auto-escalar privilegios
       allow update: if hasOnlyAllowedFields(['uid', 'nombre', 'email', 'rol', 'fecha_creacion', 'instalaciones_asignadas', 'cultivos_asignados'])
@@ -351,10 +388,13 @@ service cloud.firestore {
       allow write: if isAdmin();
     }
 
-    // Módulo 2: Gestión de Instalaciones Aeropónicas (lectura granular por asignación)
+    // Módulo 2: Gestión de Instalaciones Aeropónicas (lectura granular por asignación; docId == id_sistema)
     match /instalaciones/{docId} {
       allow read: if isAdmin() || hasInstalacionAccess(resource.data.id_sistema);
-      allow create, update: if isAdmin() && isValidInstalacion(request.resource.data);
+      allow create: if isAdmin()
+        && docId == request.resource.data.id_sistema
+        && isValidInstalacion(request.resource.data);
+      allow update: if isAdmin() && isValidInstalacion(request.resource.data);
       allow delete: if isAdmin();
     }
 

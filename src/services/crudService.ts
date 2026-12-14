@@ -8,6 +8,7 @@ import {
   onSnapshot,
   orderBy,
   query,
+  setDoc,
   updateDoc,
   where,
   type Unsubscribe,
@@ -280,6 +281,10 @@ export async function createInstalacion(
     throw new Error('Estado de conexión inválido.');
   }
 
+  if (idSistema.includes('/')) {
+    throw new Error('El ID Sistema no puede contener el carácter "/".');
+  }
+
   await assertUniqueCode('instalaciones', 'id_sistema', idSistema);
 
   const rawToken = generateDeviceToken();
@@ -288,7 +293,7 @@ export async function createInstalacion(
   const ultimaComunicacion = new Date().toISOString();
 
   try {
-    await addDoc(collection(firestore, 'instalaciones'), {
+    await setDoc(doc(firestore, 'instalaciones', idSistema), {
       id_sistema: idSistema,
       nombre,
       ubicacion_cifrada: ubicacionCifrada,
