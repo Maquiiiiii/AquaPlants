@@ -30,6 +30,11 @@ import {
   isPayloadAllowedForUser,
 } from './adminRoleService.js';
 import {
+  checkAccountLoginStatus,
+  clearAccountLoginFailures,
+  recordAccountLoginFailure,
+} from './authSecurityService.js';
+import {
   buildServerAuditEntry,
   canRoleRecordAuditAction,
   isAllowedClientAuditAction,
@@ -37,6 +42,7 @@ import {
   recordServerAuditEvent,
   verifyAuditLogsBatch,
 } from './auditEngine.js';
+import { createRateLimiter } from './rateLimiter.js';
 
 dotenv.config();
 
@@ -58,6 +64,7 @@ const auditHmacSecret = loadAuditHmacSecret(process.env);
 initFirebaseAdmin();
 
 const app = express();
+app.set('trust proxy', 1);
 app.use(helmet());
 app.use(
   cors({
@@ -68,6 +75,21 @@ app.use(
 );
 app.use(express.json({ limit: '256kb' }));
 
+const generalApiLimiter = createRateLimiter({
+  windowMs: 60_000,
+  maxRequests: 120,
+  message: 'Límite general de solicitudes excedido. Intenta en unos segundos.',
+});
+
+const authEndpointLimiter = createRateLimiter({
+  windowMs: 15 * 60_000,
+  maxRequests: 20,
+  message: 'Demasiados intentos de autenticación desde esta IP. Intenta más tarde.',
+});
+
+app.use('/api', generalApiLimiter);
+app.use('/api/auth', authEndpointLimiter);
+
 app.get('/health', (_req, res: Response) => {
   res.json({
     ok: true,
@@ -75,6 +97,61 @@ app.get('/health', (_req, res: Response) => {
     activeKeyVersion: keyRing.activeVersion,
   });
 });
+
+/**
+ * Consulta si una cuenta se encuentra bloqueada por intentos fallidos previos.
+ */
+app.post('/api/auth/login-status', async (req, res: Response) => {
+  try {
+    const body = req.body as { email?: unknown };
+    const status = await checkAccountLoginStatus(body?.email);
+    res.json(status);
+  } catch (error) {
+    const message =
+      error instanceof Error ? error.message : 'Error al consultar estado de autenticación.';
+    res.status(400).json({ error: message });
+  }
+});
+
+/**
+ * Registra un intento de inicio de sesión fallido en `auth_lockouts` y firma `LOGIN_FALLIDO`
+ * (y `CUENTA_BLOQUEADA` si alcanza el límite) en `audit_logs` con HMAC-SHA-256.
+ */
+app.post('/api/auth/login-failure', async (req, res: Response) => {
+  try {
+    const body = req.body as { email?: unknown; reason?: unknown };
+    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+    const status = await recordAccountLoginFailure(
+      body?.email,
+      body?.reason,
+      clientIp,
+      auditHmacSecret,
+    );
+    res.json(status);
+  } catch (error) {
+    const message =
+      error instanceof Error ? error.message : 'Error al registrar intento fallido.';
+    res.status(400).json({ error: message });
+  }
+});
+
+/**
+ * Reinicia el contador de intentos fallidos tras autenticación exitosa con Firebase ID Token.
+ */
+app.post(
+  '/api/auth/login-success',
+  requireRole(ALL_AUTHENTICATED_ROLES),
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      await clearAccountLoginFailures(req.authUser!.email);
+      res.json({ ok: true });
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Error al limpiar contador de intentos.';
+      res.status(500).json({ error: message });
+    }
+  },
+);
 
 app.get(
   '/api/crypto/status',
