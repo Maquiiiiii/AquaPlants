@@ -243,8 +243,16 @@ export default function IotSimulator({ profile, userUid, userEmail }: IotSimulat
 
   function handleSendOutOfRange() {
     if (!selectedSensor) return;
+    if (selectedSensor.tipo_variable === 'nivel_reservorio') {
+      // Simula nivel crítico <= 5% para validar alerta de cavitación dentro del rango físico 0..100%
+      void dispatchReading(4, true);
+      return;
+    }
     const span = Math.max(1, selectedSensor.umbral_max - selectedSensor.umbral_min);
-    const val = Number((selectedSensor.umbral_max + span * 0.35).toFixed(2));
+    let val = Number((selectedSensor.umbral_max + span * 0.35).toFixed(2));
+    if (selectedSensor.tipo_variable === 'humedad' && val > 100) {
+      val = Number(Math.max(0, selectedSensor.umbral_min - span * 0.35).toFixed(2));
+    }
     void dispatchReading(val, true);
   }
 
@@ -764,9 +772,12 @@ export default function IotSimulator({ profile, userUid, userEmail }: IotSimulat
                       <p className="mt-0.5 truncate text-xs text-slate-600 tabular-nums">
                         {alerta.mensaje
                           .replace(/\bconsumo_hidrico\b/gi, formatVariableLabel('consumo_hidrico'))
+                          .replace(/\bnivel_reservorio\b/gi, formatVariableLabel('nivel_reservorio'))
                           .replace(/\bcaudal\b/gi, formatVariableLabel('caudal'))
                           .replace(/\bnutrientes\b/gi, formatVariableLabel('nutrientes'))
-                          .replace(/\bfotoperiodo\b/gi, formatVariableLabel('fotoperiodo'))}
+                          .replace(/\bfotoperiodo\b/gi, formatVariableLabel('fotoperiodo'))
+                          .replace(/\btemperatura\b/gi, formatVariableLabel('temperatura'))
+                          .replace(/\bhumedad\b/gi, formatVariableLabel('humedad'))}
                       </p>
                     </div>
                     {canResolveAlerts ? (

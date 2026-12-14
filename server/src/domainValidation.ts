@@ -3,7 +3,9 @@ export type ValidVariableType =
   | 'nutrientes'
   | 'consumo_hidrico'
   | 'fotoperiodo'
-  | 'temperatura';
+  | 'temperatura'
+  | 'humedad'
+  | 'nivel_reservorio';
 
 export interface VariableDomainRule {
   readonly units: readonly string[];
@@ -17,6 +19,8 @@ export const VARIABLE_DOMAIN_RULES: Record<ValidVariableType, VariableDomainRule
   consumo_hidrico: { units: ['L'], min: 0, max: 50000 },
   fotoperiodo: { units: ['horas', 'h', 'hrs'], min: 0, max: 24 },
   temperatura: { units: ['°C'], min: -10, max: 60 },
+  humedad: { units: ['%'], min: 0, max: 100 },
+  nivel_reservorio: { units: ['%'], min: 0, max: 100 },
 };
 
 const ISO_TIMESTAMP_REGEX =

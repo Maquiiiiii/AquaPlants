@@ -4,6 +4,8 @@ const KNOWN_LABELS: Record<string, string> = {
   nutrientes: 'Nutrientes',
   fotoperiodo: 'Fotoperiodo',
   temperatura: 'Temperatura',
+  humedad: 'Humedad',
+  nivel_reservorio: 'Nivel de reservorio',
   en_linea: 'En línea',
   fuera_de_linea: 'Fuera de línea',
   mantenimiento: 'Mantenimiento',

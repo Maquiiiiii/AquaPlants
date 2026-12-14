@@ -139,6 +139,17 @@ function getAgronomicRecommendation(alerta: Alerta): string {
   if (varKey === 'fotoperiodo') {
     return 'Ciclo de iluminación alterado: revisar temporizadores de luz para mantener el fotoperíodo óptimo.';
   }
+  if (varKey === 'temperatura') {
+    return 'Temperatura fuera de rango: ajustar ventilación o climatización del invernadero.';
+  }
+  if (varKey === 'humedad') {
+    return 'Humedad ambiental (AHT10) fuera de rango: revisar ventilación, nebulización o deshumidificadores para prevenir hongos o estrés hídrico.';
+  }
+  if (varKey === 'nivel_reservorio') {
+    return isBelowMin || alerta.valor_registrado <= 5
+      ? 'Nivel crítico de reservorio (HC-SR04): rellenar estanque de inmediato para evitar cavitación y daño en la bomba.'
+      : 'Nivel de reservorio elevado: revisar válvula de llenado o flotador para evitar rebalse.';
+  }
   return 'Revisar el estado operativo del sensor y las condiciones del invernadero.';
 }
 

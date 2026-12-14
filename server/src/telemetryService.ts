@@ -115,15 +115,29 @@ export function chunkWriteOperations<T>(
   return chunks;
 }
 
-function evaluarUmbralSensor(
+export const RESERVOIR_CAVITATION_CRITICAL_PCT = 5;
+
+export function evaluarUmbralSensor(
   sensor: SensorDoc,
   valor: number,
 ): { umbralSuperado: string; nivel: NivelAlerta; mensaje: string } | null {
+  const isCriticalReservoirLow =
+    sensor.tipo_variable === 'nivel_reservorio' && valor <= RESERVOIR_CAVITATION_CRITICAL_PCT;
+
   const belowMin = valor < sensor.umbral_min;
   const aboveMax = valor > sensor.umbral_max;
 
-  if (!belowMin && !aboveMax) {
+  if (!belowMin && !aboveMax && !isCriticalReservoirLow) {
     return null;
+  }
+
+  if (isCriticalReservoirLow) {
+    const threshold = Math.max(sensor.umbral_min, RESERVOIR_CAVITATION_CRITICAL_PCT);
+    return {
+      umbralSuperado: `Nivel crítico (<= ${RESERVOIR_CAVITATION_CRITICAL_PCT}%)`,
+      nivel: 'Crítica',
+      mensaje: `Sensor ${sensor.id_sensor} (nivel_reservorio) registró ${valor} ${sensor.unidad}, riesgo de cavitación de bomba (umbral <= ${threshold} ${sensor.unidad}).`,
+    };
   }
 
   const threshold = belowMin ? sensor.umbral_min : sensor.umbral_max;

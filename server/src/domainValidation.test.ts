@@ -6,6 +6,7 @@ import {
   isValidUnitForVariable,
   validateTelemetryDomain,
 } from './domainValidation.js';
+import { evaluarUmbralSensor } from './telemetryService.js';
 
 test('validateTelemetryDomain accepts valid physical ranges, units, and ISO-8601 timestamps', () => {
   assert.doesNotThrow(() =>
@@ -87,4 +88,77 @@ test('validateTelemetryDomain rejects malformed ISO-8601 timestamps', () => {
       }),
     /formato ISO-8601 estricto/,
   );
+});
+
+test('validateTelemetryDomain accepts humedad and nivel_reservorio in 0..100%', () => {
+  assert.doesNotThrow(() =>
+    validateTelemetryDomain({
+      tipo_variable: 'humedad',
+      unidad: '%',
+      valor: 68.5,
+      timestamp: '2026-12-14T02:00:00Z',
+    }),
+  );
+
+  assert.doesNotThrow(() =>
+    validateTelemetryDomain({
+      tipo_variable: 'nivel_reservorio',
+      unidad: '%',
+      valor: 100,
+      timestamp: '2026-12-14T02:00:00Z',
+    }),
+  );
+});
+
+test('validateTelemetryDomain rejects percentages outside 0..100 for humedad and nivel_reservorio', () => {
+  assert.equal(isValidPhysicalRange('humedad', -0.1), false);
+  assert.equal(isValidPhysicalRange('humedad', 100.1), false);
+  assert.equal(isValidPhysicalRange('nivel_reservorio', -1), false);
+  assert.equal(isValidPhysicalRange('nivel_reservorio', 101), false);
+
+  assert.throws(
+    () =>
+      validateTelemetryDomain({
+        tipo_variable: 'humedad',
+        unidad: '%',
+        valor: 105,
+        timestamp: '2026-12-14T02:00:00Z',
+      }),
+    /fuera de rango físico/,
+  );
+
+  assert.throws(
+    () =>
+      validateTelemetryDomain({
+        tipo_variable: 'nivel_reservorio',
+        unidad: 'L',
+        valor: 50,
+        timestamp: '2026-12-14T02:00:00Z',
+      }),
+    /Unidad "L" incoherente/,
+  );
+});
+
+test('evaluarUmbralSensor triggers Crítica alert when nivel_reservorio <= 5%', () => {
+  const sensor = {
+    id_sensor: 'SEN-HCSR04-01',
+    id_sistema: 'sis-1',
+    id_dispositivo: 'dev-1',
+    tipo_variable: 'nivel_reservorio',
+    unidad: '%',
+    umbral_min: 6,
+    umbral_max: 95,
+  };
+
+  const atFive = evaluarUmbralSensor(sensor, 5);
+  assert.ok(atFive);
+  assert.equal(atFive.nivel, 'Crítica');
+  assert.match(atFive.mensaje, /cavitación/);
+
+  const atZero = evaluarUmbralSensor(sensor, 0);
+  assert.ok(atZero);
+  assert.equal(atZero.nivel, 'Crítica');
+
+  // Valor normal dentro de rango (> 5 y <= umbral_max) no dispara alerta
+  assert.equal(evaluarUmbralSensor(sensor, 50), null);
 });

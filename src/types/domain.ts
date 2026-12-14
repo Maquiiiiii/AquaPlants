@@ -10,6 +10,8 @@ export const TIPOS_VARIABLE = [
   'consumo_hidrico',
   'fotoperiodo',
   'temperatura',
+  'humedad',
+  'nivel_reservorio',
 ] as const;
 export type TipoVariable = (typeof TIPOS_VARIABLE)[number];
 
@@ -22,6 +24,8 @@ export const UNIDAD_POR_VARIABLE: Record<TipoVariable, string> = {
   consumo_hidrico: 'L',
   fotoperiodo: 'horas',
   temperatura: '°C',
+  humedad: '%',
+  nivel_reservorio: '%',
 };
 
 export interface Instalacion {

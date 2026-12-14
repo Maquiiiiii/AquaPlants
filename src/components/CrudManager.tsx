@@ -69,6 +69,8 @@ const SENSOR_VARIABLE_OPTIONS: { value: TipoVariable; label: string }[] = [
   { value: 'consumo_hidrico', label: 'Consumo hídrico (L)' },
   { value: 'fotoperiodo', label: 'Fotoperíodo (h/día)' },
   { value: 'temperatura', label: 'Temperatura (°C)' },
+  { value: 'humedad', label: 'Humedad (% — AHT10)' },
+  { value: 'nivel_reservorio', label: 'Nivel de reservorio (% — HC-SR04)' },
 ];
 
 const SENSOR_ID_PLACEHOLDERS: Record<TipoVariable, string> = {
@@ -77,6 +79,8 @@ const SENSOR_ID_PLACEHOLDERS: Record<TipoVariable, string> = {
   consumo_hidrico: 'Ej: Flujómetro Consumo — Módulo Norte',
   fotoperiodo: 'Ej: Sensor Luz LED — Nivel 2',
   temperatura: 'Ej: Termómetro Ambiente — Invernadero 1',
+  humedad: 'Ej: Sensor AHT10 Humedad — Torre A',
+  nivel_reservorio: 'Ej: Sensor HC-SR04 Nivel — Estanque Principal',
 };
 
 interface CrudManagerProps {

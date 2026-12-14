@@ -138,7 +138,7 @@ service cloud.firestore {
     }
 
     function isValidVariableType(tipo) {
-      return tipo in ['caudal', 'nutrientes', 'consumo_hidrico', 'fotoperiodo', 'temperatura'];
+      return tipo in ['caudal', 'nutrientes', 'consumo_hidrico', 'fotoperiodo', 'temperatura', 'humedad', 'nivel_reservorio'];
     }
 
     function isValidUnitForVariable(tipo, unidad) {
@@ -146,7 +146,9 @@ service cloud.firestore {
         || (tipo == 'nutrientes' && unidad in ['ppm', 'mS/cm'])
         || (tipo == 'consumo_hidrico' && unidad in ['L'])
         || (tipo == 'fotoperiodo' && unidad in ['horas', 'h', 'hrs'])
-        || (tipo == 'temperatura' && unidad in ['°C']);
+        || (tipo == 'temperatura' && unidad in ['°C'])
+        || (tipo == 'humedad' && unidad in ['%'])
+        || (tipo == 'nivel_reservorio' && unidad in ['%']);
     }
 
     function isValidPhysicalRange(tipo, value) {
@@ -156,6 +158,8 @@ service cloud.firestore {
         || (tipo == 'consumo_hidrico' && value >= 0 && value <= 50000)
         || (tipo == 'fotoperiodo' && value >= 0 && value <= 24)
         || (tipo == 'temperatura' && value >= -10 && value <= 60)
+        || (tipo == 'humedad' && value >= 0 && value <= 100)
+        || (tipo == 'nivel_reservorio' && value >= 0 && value <= 100)
       );
     }
 

@@ -120,6 +120,8 @@ const VARIABLE_LABELS: Record<TipoVariable, string> = {
   consumo_hidrico: 'Consumo Hídrico',
   fotoperiodo: 'Fotoperiodo',
   temperatura: 'Temperatura',
+  humedad: 'Humedad',
+  nivel_reservorio: 'Nivel de Reservorio',
 };
 
 const PAGE_SIZE = 12;
