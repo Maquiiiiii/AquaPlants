@@ -9,6 +9,7 @@ export const TIPOS_VARIABLE = [
   'nutrientes',
   'consumo_hidrico',
   'fotoperiodo',
+  'temperatura',
 ] as const;
 export type TipoVariable = (typeof TIPOS_VARIABLE)[number];
 
@@ -20,6 +21,7 @@ export const UNIDAD_POR_VARIABLE: Record<TipoVariable, string> = {
   nutrientes: 'ppm',
   consumo_hidrico: 'L',
   fotoperiodo: 'horas',
+  temperatura: '°C',
 };
 
 export interface Instalacion {

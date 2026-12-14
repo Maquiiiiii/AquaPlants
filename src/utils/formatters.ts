@@ -3,6 +3,7 @@ const KNOWN_LABELS: Record<string, string> = {
   caudal: 'Caudal',
   nutrientes: 'Nutrientes',
   fotoperiodo: 'Fotoperiodo',
+  temperatura: 'Temperatura',
   en_linea: 'En línea',
   fuera_de_linea: 'Fuera de línea',
   mantenimiento: 'Mantenimiento',

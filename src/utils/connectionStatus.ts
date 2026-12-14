@@ -9,6 +9,7 @@ export const INACTIVITY_THRESHOLDS_MS: Record<TipoVariable, number> = {
   nutrientes: 5 * 60 * 1000,
   consumo_hidrico: 5 * 60 * 1000,
   fotoperiodo: 10 * 60 * 1000,
+  temperatura: 5 * 60 * 1000,
 };
 
 export interface ConnectionInferenceOptions {

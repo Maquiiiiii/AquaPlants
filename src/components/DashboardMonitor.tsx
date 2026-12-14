@@ -119,6 +119,7 @@ const VARIABLE_LABELS: Record<TipoVariable, string> = {
   nutrientes: 'Nutrientes',
   consumo_hidrico: 'Consumo Hídrico',
   fotoperiodo: 'Fotoperiodo',
+  temperatura: 'Temperatura',
 };
 
 const PAGE_SIZE = 12;

@@ -38,7 +38,6 @@ import {
   ESTADOS_CONEXION,
   ESTADOS_CULTIVO,
   ESTADOS_SENSOR,
-  TIPOS_VARIABLE,
   UNIDAD_POR_VARIABLE,
   type Cultivo,
   type EstadoConexion,
@@ -54,8 +53,31 @@ import {
   inferConnectionStatus,
   measureServerClockOffsetMs,
 } from '../utils/connectionStatus';
+import {
+  CROP_CATEGORIES,
+  CROP_CATALOG,
+  computeCropProgress,
+  computeHarvestEstimate,
+  findCropByName,
+} from '../data/cropCatalog';
 import { formatVariableLabel } from '../utils/formatters';
 import CustomSelect from './CustomSelect';
+
+const SENSOR_VARIABLE_OPTIONS: { value: TipoVariable; label: string }[] = [
+  { value: 'caudal', label: 'Caudal (L/min)' },
+  { value: 'nutrientes', label: 'Nutrientes (ppm)' },
+  { value: 'consumo_hidrico', label: 'Consumo hídrico (L)' },
+  { value: 'fotoperiodo', label: 'Fotoperíodo (h/día)' },
+  { value: 'temperatura', label: 'Temperatura (°C)' },
+];
+
+const SENSOR_ID_PLACEHOLDERS: Record<TipoVariable, string> = {
+  caudal: 'Ej: Sensor Caudal — Torre A Línea Principal',
+  nutrientes: 'Ej: Sonda Nutrientes — Estanque 1',
+  consumo_hidrico: 'Ej: Flujómetro Consumo — Módulo Norte',
+  fotoperiodo: 'Ej: Sensor Luz LED — Nivel 2',
+  temperatura: 'Ej: Termómetro Ambiente — Invernadero 1',
+};
 
 interface CrudManagerProps {
   profile: UserProfile | null;
@@ -222,6 +244,7 @@ export default function CrudManager({ profile, userUid, userEmail }: CrudManager
   const [cultIdCultivo, setCultIdCultivo] = useState('');
   const [cultIdSistema, setCultIdSistema] = useState('');
   const [cultNombrePlanta, setCultNombrePlanta] = useState('');
+  const [cultIsCustomCrop, setCultIsCustomCrop] = useState(false);
   const [cultFechaSiembra, setCultFechaSiembra] = useState('');
   const [cultEstado, setCultEstado] = useState<EstadoCultivo>('Activo');
   const [cultBusy, setCultBusy] = useState(false);
@@ -373,6 +396,7 @@ export default function CrudManager({ profile, userUid, userEmail }: CrudManager
     setCultIdCultivo('');
     setCultIdSistema('');
     setCultNombrePlanta('');
+    setCultIsCustomCrop(false);
     setCultFechaSiembra('');
     setCultEstado('Activo');
     setCultErrors({});
@@ -859,6 +883,7 @@ export default function CrudManager({ profile, userUid, userEmail }: CrudManager
       const draft = initialCultivos[editIndex];
       setCultIdCultivo(draft.id_cultivo);
       setCultNombrePlanta(draft.nombre_planta);
+      setCultIsCustomCrop(Boolean(draft.nombre_planta.trim()) && !findCropByName(draft.nombre_planta));
       setCultFechaSiembra(draft.fecha_siembra);
       setCultEstado(draft.estado);
       setCultIdSistema(instIdSistema.trim());
@@ -866,6 +891,7 @@ export default function CrudManager({ profile, userUid, userEmail }: CrudManager
       setEditingCultId(null);
       setCultIdCultivo(`CUL-${String(cultivos.length + initialCultivos.length + 1).padStart(3, '0')}`);
       setCultNombrePlanta('');
+      setCultIsCustomCrop(false);
       setCultFechaSiembra(new Date().toISOString().slice(0, 10));
       setCultEstado('Activo');
       setCultIdSistema(source === 'detail-inst' && detailInst ? detailInst.id_sistema : instIdSistema.trim());
@@ -1233,19 +1259,89 @@ export default function CrudManager({ profile, userUid, userEmail }: CrudManager
 
         <div>
           <label htmlFor="cult-planta" className={LABEL_CLASS}>
-            Planta
+            Especie / Planta
           </label>
-          <input
-            id="cult-planta"
-            type="text"
-            value={cultNombrePlanta}
-            onChange={(e) => {
-              setCultNombrePlanta(e.target.value);
-              setCultErrors((p) => ({ ...p, nombre_planta: false }));
-            }}
-            placeholder="Ej. Lechuga Hidropónica"
-            className={inputClass(cultErrors.nombre_planta)}
-          />
+          {(() => {
+            const matchedCrop = findCropByName(cultNombrePlanta);
+            const selectValue = cultIsCustomCrop
+              ? '__custom__'
+              : matchedCrop
+                ? matchedCrop.nombre
+                : '';
+            const harvestEstimate = matchedCrop
+              ? computeHarvestEstimate(matchedCrop, cultFechaSiembra)
+              : null;
+
+            return (
+              <div className="space-y-2.5">
+                <select
+                  id="cult-planta"
+                  value={selectValue}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (val === '__custom__') {
+                      setCultIsCustomCrop(true);
+                      if (matchedCrop) setCultNombrePlanta('');
+                    } else {
+                      setCultIsCustomCrop(false);
+                      setCultNombrePlanta(val);
+                    }
+                    setCultErrors((p) => ({ ...p, nombre_planta: false }));
+                  }}
+                  className={inputClass(cultErrors.nombre_planta)}
+                >
+                  <option value="">Selecciona una especie...</option>
+                  {CROP_CATEGORIES.map((category) => (
+                    <optgroup key={category} label={category}>
+                      {CROP_CATALOG.filter((item) => item.categoria === category).map((item) => (
+                        <option key={item.nombre} value={item.nombre}>
+                          {item.nombre}
+                        </option>
+                      ))}
+                    </optgroup>
+                  ))}
+                  <option value="__custom__">Otro (personalizado)</option>
+                </select>
+
+                {cultIsCustomCrop && (
+                  <input
+                    id="cult-planta-custom"
+                    type="text"
+                    value={cultNombrePlanta}
+                    onChange={(e) => {
+                      setCultNombrePlanta(e.target.value);
+                      setCultErrors((p) => ({ ...p, nombre_planta: false }));
+                    }}
+                    placeholder="Ingresa el nombre de la especie"
+                    className={inputClass(cultErrors.nombre_planta)}
+                  />
+                )}
+
+                {matchedCrop && (
+                  <div className="rounded-2xl border-0 bg-[#E2EFE6]/75 px-4 py-3 text-xs text-slate-700">
+                    <p className="flex items-center gap-1.5 font-semibold text-[#1B432C]">
+                      <Sprout className="h-3.5 w-3.5 shrink-0 text-[#00753A]" />
+                      <span>
+                        {matchedCrop.diasCosechaMin}–{matchedCrop.diasCosechaMax} días hasta cosecha
+                      </span>
+                    </p>
+                    {harvestEstimate && (
+                      <p className="mt-1 text-slate-700">
+                        Cosecha estimada:{' '}
+                        <span className="font-semibold text-[#1B432C]">
+                          {harvestEstimate.minDateLabel} – {harvestEstimate.maxDateLabel}
+                        </span>
+                      </p>
+                    )}
+                    <p className="mt-1 text-[11px] text-slate-600">
+                      Referencia: Fotoperíodo {matchedCrop.fotoperiodoSugerido} · Temp.{' '}
+                      {matchedCrop.temperaturaSugerida}
+                    </p>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
         </div>
 
         <div>
@@ -1297,7 +1393,7 @@ export default function CrudManager({ profile, userUid, userEmail }: CrudManager
               setSenIdSensor(e.target.value);
               setSenErrors((p) => ({ ...p, id_sensor: false }));
             }}
-            placeholder="SEN-001"
+            placeholder={SENSOR_ID_PLACEHOLDERS[senTipoVariable]}
             className={inputClass(senErrors.id_sensor)}
           />
         </div>
@@ -1341,10 +1437,7 @@ export default function CrudManager({ profile, userUid, userEmail }: CrudManager
             id="sen-var"
             value={senTipoVariable}
             onChange={(val) => setSenTipoVariable(val as TipoVariable)}
-            options={TIPOS_VARIABLE.map((tv) => ({
-              value: tv,
-              label: formatVariableLabel(tv),
-            }))}
+            options={SENSOR_VARIABLE_OPTIONS}
           />
         </div>
 
@@ -1775,7 +1868,30 @@ export default function CrudManager({ profile, userUid, userEmail }: CrudManager
                           </span>
                         )}
                       </td>
-                      <td className="px-4 py-3 font-medium text-slate-900">{cult.nombre_planta}</td>
+                      <td className="px-4 py-3 font-medium text-slate-900">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span>{cult.nombre_planta}</span>
+                          {(() => {
+                            const progress = computeCropProgress(
+                              cult.nombre_planta,
+                              cult.fecha_siembra,
+                              cult.estado,
+                            );
+                            if (!progress) return null;
+                            return (
+                              <span
+                                className={`inline-flex whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                                  progress.isNearHarvest
+                                    ? 'bg-[#E2EFE6] text-[#1B432C]'
+                                    : 'bg-[#F4F6F5] text-slate-600'
+                                }`}
+                              >
+                                {progress.label}
+                              </span>
+                            );
+                          })()}
+                        </div>
+                      </td>
                       <td className="whitespace-nowrap px-4 py-3 text-xs text-slate-600 tabular-nums">
                         {cult.fecha_siembra}
                       </td>
@@ -1800,6 +1916,10 @@ export default function CrudManager({ profile, userUid, userEmail }: CrudManager
                                 setCultIdCultivo(cult.id_cultivo);
                                 setCultIdSistema(cult.id_sistema);
                                 setCultNombrePlanta(cult.nombre_planta);
+                                setCultIsCustomCrop(
+                                  Boolean(cult.nombre_planta.trim()) &&
+                                    !findCropByName(cult.nombre_planta),
+                                );
                                 setCultFechaSiembra(cult.fecha_siembra);
                                 setCultEstado(cult.estado);
                                 setCultErrors({});
@@ -2284,7 +2404,7 @@ export default function CrudManager({ profile, userUid, userEmail }: CrudManager
                       setSenIdSensor(e.target.value);
                       setSenErrors((p) => ({ ...p, id_sensor: false }));
                     }}
-                    placeholder="SEN-001"
+                    placeholder={SENSOR_ID_PLACEHOLDERS[senTipoVariable]}
                     className={inputClass(senErrors.id_sensor)}
                   />
                 </div>
@@ -2321,10 +2441,7 @@ export default function CrudManager({ profile, userUid, userEmail }: CrudManager
                     id="sen-var"
                     value={senTipoVariable}
                     onChange={(val) => setSenTipoVariable(val as TipoVariable)}
-                    options={TIPOS_VARIABLE.map((v) => ({
-                      value: v,
-                      label: `${formatVariableLabel(v)} (${UNIDAD_POR_VARIABLE[v]})`,
-                    }))}
+                    options={SENSOR_VARIABLE_OPTIONS}
                   />
                 </div>
 
@@ -2696,6 +2813,14 @@ export default function CrudManager({ profile, userUid, userEmail }: CrudManager
                             </p>
                             <p className="text-xs text-slate-500 tabular-nums">
                               Siembra: {cult.fecha_siembra} · {cult.estado}
+                              {(() => {
+                                const progress = computeCropProgress(
+                                  cult.nombre_planta,
+                                  cult.fecha_siembra,
+                                  cult.estado,
+                                );
+                                return progress ? ` · ${progress.label}` : '';
+                              })()}
                             </p>
                           </div>
                           {isAdmin && (
