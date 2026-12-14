@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Activity,
   AlertTriangle,
+  BarChart3,
   BellRing,
   Building2,
   Check,
@@ -9,14 +11,20 @@ import {
   ChevronLeft,
   ChevronRight,
   Cpu,
+  Edit3,
   FilterX,
-  Loader2,
   Sprout,
+  X,
 } from 'lucide-react';
 import {
   Area,
   AreaChart,
+  Bar,
+  BarChart,
   CartesianGrid,
+  ComposedChart,
+  Legend,
+  Line,
   ReferenceArea,
   ResponsiveContainer,
   Tooltip,
@@ -30,21 +38,36 @@ import {
   type CrudActor,
 } from '../services/crudService';
 import {
+  actualizarAccionCorrectivaAlerta,
   resolverAlerta,
   subscribeAlertas,
   subscribeMediciones,
 } from '../services/iotService';
 import type { UserProfile } from '../types/auth';
 import {
+  CAUSAS_RAIZ_ALERTA,
   TIPOS_VARIABLE,
   UNIDAD_POR_VARIABLE,
   type Alerta,
+  type CausaRaizAlerta,
   type Cultivo,
   type Instalacion,
   type Medicion,
   type Sensor,
   type TipoVariable,
 } from '../types/domain';
+import {
+  computeSystemComplianceRows,
+  computeWaterFlowCorrelation,
+  getPeriodBounds,
+  type AnalyticsPeriod,
+} from '../utils/analytics';
+import {
+  CLOCK_SYNC_INTERVAL_MS,
+  CONNECTION_REFRESH_INTERVAL_MS,
+  inferConnectionStatus,
+  measureServerClockOffsetMs,
+} from '../utils/connectionStatus';
 import { formatVariableLabel } from '../utils/formatters';
 import CustomSelect from './CustomSelect';
 
@@ -269,6 +292,32 @@ export default function DashboardMonitor({
   const [confirmResolveAll, setConfirmResolveAll] = useState(false);
   const [isResolvingAll, setIsResolvingAll] = useState(false);
 
+  // Reloj del servidor y recálculo dinámico cada 30s
+  const [serverOffsetMs, setServerOffsetMs] = useState(0);
+  const [clockTickMs, setClockTickMs] = useState(() => Date.now());
+
+  // Analítica agronómica reservada para Supervisor / Administrador
+  const isManagementAnalytics =
+    profile?.rol === 'Supervisor' || profile?.rol === 'Administrador';
+  const [analyticsPeriod, setAnalyticsPeriod] = useState<AnalyticsPeriod>('7d');
+  const [customStartDate, setCustomStartDate] = useState(() => {
+    const d = new Date(Date.now() - 7 * 86_400_000);
+    return d.toISOString().slice(0, 10);
+  });
+  const [customEndDate, setCustomEndDate] = useState(() =>
+    new Date().toISOString().slice(0, 10),
+  );
+
+  // Modal accesible de resolución de alertas y edición de acción correctiva
+  const [resolveModalState, setResolveModalState] = useState<{
+    mode: 'single' | 'batch' | 'edit_action';
+    alerts: Alerta[];
+    causaRaiz: CausaRaizAlerta;
+    accionCorrectiva: string;
+    error: string | null;
+    busy: boolean;
+  } | null>(null);
+
   // Refs para navegación rápida desde las tarjetas KPI
   const telemetryRef = useRef<HTMLDivElement | null>(null);
   const alertsRef = useRef<HTMLElement | null>(null);
@@ -301,6 +350,27 @@ export default function DashboardMonitor({
       unsubAle();
     };
   }, [profile]);
+
+  // Calibración periódica de reloj contra /health (cada 5 min) y refresco de estado cada 30s
+  useEffect(() => {
+    let cancelled = false;
+    const syncClock = () => {
+      void measureServerClockOffsetMs().then((offset) => {
+        if (!cancelled) setServerOffsetMs(offset);
+      });
+    };
+    syncClock();
+    const syncTimer = window.setInterval(syncClock, CLOCK_SYNC_INTERVAL_MS);
+    const tickTimer = window.setInterval(() => {
+      setClockTickMs(Date.now());
+    }, CONNECTION_REFRESH_INTERVAL_MS);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(syncTimer);
+      window.clearInterval(tickTimer);
+    };
+  }, []);
 
   // Cierre inteligente del popover "Resolver todas" (clic fuera, Escape o 6000ms)
   useEffect(() => {
@@ -336,10 +406,17 @@ export default function DashboardMonitor({
   }, [confirmResolveAll]);
 
   const resumen = useMemo(() => {
-    const enLinea = instalaciones.filter((i) => i.estado_conexion === 'En línea').length;
+    const enLinea = instalaciones.filter(
+      (i) =>
+        inferConnectionStatus(i.ultima_comunicacion, {
+          nowMs: clockTickMs,
+          serverOffsetMs,
+        }) === 'En línea',
+    ).length;
     const cultivosActivos = cultivos.filter((c) => c.estado === 'Activo').length;
     const sensoresActivos = sensores.filter((s) => s.estado === 'Activo').length;
     const alertasActivas = alertas.filter((a) => a.estado === 'Activa');
+    const alertasResueltas = alertas.filter((a) => a.estado === 'Resuelta').slice(0, 6);
 
     return {
       totalInstalaciones: instalaciones.length,
@@ -347,8 +424,56 @@ export default function DashboardMonitor({
       cultivosActivos,
       sensoresActivos,
       alertasActivas,
+      alertasResueltas,
     };
-  }, [instalaciones, cultivos, sensores, alertas]);
+  }, [instalaciones, cultivos, sensores, alertas, clockTickMs, serverOffsetMs]);
+
+  const { periodMediciones, periodError } = useMemo(() => {
+    if (!isManagementAnalytics) {
+      return { periodMediciones: mediciones, periodError: null as string | null };
+    }
+    try {
+      const bounds = getPeriodBounds(
+        analyticsPeriod,
+        customStartDate,
+        customEndDate,
+        clockTickMs + serverOffsetMs,
+      );
+      const filtered = mediciones
+        .filter((m) => {
+          const ts = Date.parse(m.timestamp);
+          return !Number.isNaN(ts) && ts >= bounds.startMs && ts <= bounds.endMs;
+        })
+        .slice(0, 500);
+      return { periodMediciones: filtered, periodError: null as string | null };
+    } catch (err) {
+      return {
+        periodMediciones: [] as Medicion[],
+        periodError: err instanceof Error ? err.message : 'Rango de fechas inválido.',
+      };
+    }
+  }, [
+    isManagementAnalytics,
+    analyticsPeriod,
+    customStartDate,
+    customEndDate,
+    mediciones,
+    clockTickMs,
+    serverOffsetMs,
+  ]);
+
+  const complianceRows = useMemo(
+    () =>
+      isManagementAnalytics
+        ? computeSystemComplianceRows(instalaciones, sensores, periodMediciones)
+        : [],
+    [isManagementAnalytics, instalaciones, sensores, periodMediciones],
+  );
+
+  const correlationSeries = useMemo(
+    () => (isManagementAnalytics ? computeWaterFlowCorrelation(periodMediciones) : []),
+    [isManagementAnalytics, periodMediciones],
+  );
 
   const availableSensorsForFilter = useMemo(() => {
     return sensores.filter((s) => {
@@ -364,6 +489,19 @@ export default function DashboardMonitor({
   )
     ? filterSensor
     : 'Todos';
+
+  // Lote seguro para "Resolver todas": solo alertas del mismo sensor o misma instalación filtrada
+  const batchResolvableAlerts = useMemo(() => {
+    if (resumen.alertasActivas.length <= 1) return [] as Alerta[];
+    if (effectiveSensorFilter !== 'Todos') {
+      return resumen.alertasActivas.filter((a) => a.id_sensor === effectiveSensorFilter);
+    }
+    if (filterSistema !== 'Todas') {
+      return resumen.alertasActivas.filter((a) => a.id_sistema === filterSistema);
+    }
+    const uniqueSensors = new Set(resumen.alertasActivas.map((a) => a.id_sensor));
+    return uniqueSensors.size === 1 ? resumen.alertasActivas : [];
+  }, [resumen.alertasActivas, effectiveSensorFilter, filterSistema]);
 
   const hasActiveFilters =
     filterSistema !== 'Todas' ||
@@ -473,7 +611,7 @@ export default function DashboardMonitor({
     return scopedMediciones.slice(start, start + PAGE_SIZE);
   }, [scopedMediciones, safePage]);
 
-  async function handleResolveAlert(alerta: Alerta) {
+  function openResolveSingleModal(alerta: Alerta) {
     setActionFeedback(null);
     if (!canResolveAlerts) {
       setActionFeedback({
@@ -482,40 +620,111 @@ export default function DashboardMonitor({
       });
       return;
     }
-
-    try {
-      await resolverAlerta(alerta.id, alerta.id_sensor, actor);
-      setActionFeedback({
-        type: 'ok',
-        text: `Alerta ${alerta.id_sensor} (${alerta.id_sistema}) marcada como Resuelta.`,
-      });
-    } catch (error) {
-      setActionFeedback({
-        type: 'error',
-        text: error instanceof Error ? error.message : 'Error resolviendo alerta.',
-      });
-    }
+    setResolveModalState({
+      mode: 'single',
+      alerts: [alerta],
+      causaRaiz: 'Obstrucción',
+      accionCorrectiva: '',
+      error: null,
+      busy: false,
+    });
   }
 
-  async function handleResolveAllAlerts() {
+  function openResolveBatchModal() {
     setActionFeedback(null);
-    if (!canResolveAlerts || resumen.alertasActivas.length === 0) return;
+    if (!canResolveAlerts || batchResolvableAlerts.length === 0) return;
+    setConfirmResolveAll(false);
+    setResolveModalState({
+      mode: 'batch',
+      alerts: batchResolvableAlerts,
+      causaRaiz: 'Obstrucción',
+      accionCorrectiva: '',
+      error: null,
+      busy: false,
+    });
+  }
 
-    setIsResolvingAll(true);
-    try {
-      await Promise.all(
-        resumen.alertasActivas.map((a) => resolverAlerta(a.id, a.id_sensor, actor)),
+  function openEditActionModal(alerta: Alerta) {
+    setActionFeedback(null);
+    if (!canResolveAlerts) return;
+    setResolveModalState({
+      mode: 'edit_action',
+      alerts: [alerta],
+      causaRaiz: alerta.causa_raiz ?? 'Otro',
+      accionCorrectiva: alerta.accion_correctiva ?? '',
+      error: null,
+      busy: false,
+    });
+  }
+
+  async function handleSubmitResolveModal(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (!resolveModalState) return;
+    const cleanAction = resolveModalState.accionCorrectiva.trim();
+
+    if (
+      resolveModalState.mode === 'edit_action' &&
+      (cleanAction.length < 5 || cleanAction.length > 300)
+    ) {
+      setResolveModalState((prev) =>
+        prev
+          ? { ...prev, error: 'La acción correctiva debe tener entre 5 y 300 caracteres.' }
+          : null,
       );
-      setActionFeedback({
-        type: 'ok',
-        text: `${resumen.alertasActivas.length} alertas marcadas como Resueltas.`,
-      });
-      setConfirmResolveAll(false);
+      return;
+    }
+
+    if (
+      resolveModalState.mode !== 'edit_action' &&
+      cleanAction.length > 0 &&
+      (cleanAction.length < 5 || cleanAction.length > 300)
+    ) {
+      setResolveModalState((prev) =>
+        prev
+          ? { ...prev, error: 'Si ingresas acción correctiva, debe tener entre 5 y 300 caracteres.' }
+          : null,
+      );
+      return;
+    }
+
+    setResolveModalState((prev) => (prev ? { ...prev, busy: true, error: null } : null));
+    setIsResolvingAll(resolveModalState.mode === 'batch');
+    try {
+      if (resolveModalState.mode === 'edit_action') {
+        const target = resolveModalState.alerts[0];
+        await actualizarAccionCorrectivaAlerta(target.id, target.id_sensor, cleanAction, actor);
+        setActionFeedback({
+          type: 'ok',
+          text: `Acción correctiva actualizada en alerta ${target.id_sensor}.`,
+        });
+      } else {
+        await Promise.all(
+          resolveModalState.alerts.map((a) =>
+            resolverAlerta(a.id, a.id_sensor, actor, {
+              causa_raiz: resolveModalState.causaRaiz,
+              ...(cleanAction.length > 0 ? { accion_correctiva: cleanAction } : {}),
+            }),
+          ),
+        );
+        setActionFeedback({
+          type: 'ok',
+          text:
+            resolveModalState.alerts.length === 1
+              ? `Alerta ${resolveModalState.alerts[0].id_sensor} marcada como Resuelta (${resolveModalState.causaRaiz}).`
+              : `${resolveModalState.alerts.length} alertas marcadas como Resueltas (${resolveModalState.causaRaiz}).`,
+        });
+      }
+      setResolveModalState(null);
     } catch (error) {
-      setActionFeedback({
-        type: 'error',
-        text: error instanceof Error ? error.message : 'Error resolviendo alertas.',
-      });
+      setResolveModalState((prev) =>
+        prev
+          ? {
+              ...prev,
+              busy: false,
+              error: error instanceof Error ? error.message : 'Error al procesar alerta.',
+            }
+          : null,
+      );
     } finally {
       setIsResolvingAll(false);
     }
@@ -927,7 +1136,7 @@ export default function DashboardMonitor({
           </div>
 
           <div className="flex items-center gap-2">
-            {resumen.alertasActivas.length > 1 && canResolveAlerts && (
+            {batchResolvableAlerts.length > 1 && canResolveAlerts && (
               <div ref={resolveAllRef} className="relative inline-block">
                 {confirmResolveAll && (
                   <div
@@ -936,7 +1145,7 @@ export default function DashboardMonitor({
                     className="auth-stagger-rise absolute right-0 bottom-full z-30 mb-2.5 w-64 origin-bottom-right rounded-2xl bg-white p-3.5 shadow-xl transition-all duration-200 ease-out"
                   >
                     <p className="mb-2.5 text-xs leading-snug font-semibold text-slate-800">
-                      ¿Seguro de resolver las {resumen.alertasActivas.length} alertas?
+                      ¿Resolver las {batchResolvableAlerts.length} alertas del alcance seleccionado?
                     </p>
                     <div className="flex items-center justify-end gap-2">
                       <button
@@ -950,13 +1159,10 @@ export default function DashboardMonitor({
                       <button
                         type="button"
                         disabled={isResolvingAll}
-                        onClick={() => void handleResolveAllAlerts()}
+                        onClick={openResolveBatchModal}
                         className="inline-flex items-center gap-1.5 rounded-xl bg-[#00753A] px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#00612F] disabled:opacity-60"
                       >
-                        {isResolvingAll && (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        )}
-                        {isResolvingAll ? 'Resolviendo...' : 'Sí, resolver'}
+                        Continuar
                       </button>
                     </div>
                     <span
@@ -977,7 +1183,7 @@ export default function DashboardMonitor({
                       : 'text-[#9E2A2B] hover:bg-[#F9EAEA]'
                   }`}
                 >
-                  Resolver todas
+                  Resolver lote ({batchResolvableAlerts.length})
                 </button>
               </div>
             )}
@@ -1066,7 +1272,7 @@ export default function DashboardMonitor({
                         {canResolveAlerts ? (
                           <button
                             type="button"
-                            onClick={() => void handleResolveAlert(alerta)}
+                            onClick={() => openResolveSingleModal(alerta)}
                             className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full bg-white px-3.5 py-1.5 text-xs font-semibold text-[#00753A] shadow-2xs transition-colors duration-200 hover:bg-[#00753A] hover:text-white"
                           >
                             <Check className="h-3.5 w-3.5" />
@@ -1273,6 +1479,330 @@ export default function DashboardMonitor({
           </div>
         )}
       </section>
+
+      {/* ALERTAS RESUELTAS RECIENTES (EDICIÓN DE ACCIÓN CORRECTIVA) */}
+      {resumen.alertasResueltas.length > 0 && (
+        <section className="rounded-3xl bg-white p-5 shadow-[0_2px_12px_rgba(15,23,42,0.03)]">
+          <div className="mb-3 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <CheckCircle2 className="h-4 w-4 text-[#00753A]" />
+              <h3 className="text-base font-semibold text-slate-900">
+                Alertas Resueltas Recientes ({resumen.alertasResueltas.length})
+              </h3>
+            </div>
+          </div>
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+            {resumen.alertasResueltas.map((alerta) => (
+              <div
+                key={alerta.id}
+                className="flex items-start justify-between gap-3 rounded-2xl bg-[#F4F6F5] p-4"
+              >
+                <div className="min-w-0 space-y-1 text-xs">
+                  <p className="font-semibold text-slate-900 tabular-nums">
+                    {alerta.id_sistema} · {alerta.id_sensor} ({alerta.causa_raiz ?? 'Sin causa'})
+                  </p>
+                  <p className="text-slate-600">
+                    {alerta.accion_correctiva
+                      ? alerta.accion_correctiva
+                      : 'Sin acción correctiva registrada'}
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    Resuelta por {alerta.resuelta_por ?? 'Operador'}
+                  </p>
+                </div>
+                {canResolveAlerts && (
+                  <button
+                    type="button"
+                    onClick={() => openEditActionModal(alerta)}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-full bg-white px-3 py-1.5 text-xs font-semibold text-[#00753A] shadow-2xs hover:bg-[#E2EFE6]"
+                  >
+                    <Edit3 className="h-3.5 w-3.5" />
+                    {alerta.accion_correctiva ? 'Editar acción' : 'Agregar acción'}
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* ANALÍTICA AGRONÓMICA AVANZADA (EXCLUSIVO SUPERVISOR / ADMINISTRADOR) */}
+      {isManagementAnalytics && (
+        <section className="space-y-5 rounded-3xl bg-white p-6 shadow-[0_2px_12px_rgba(15,23,42,0.03)]">
+          <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-end">
+            <div>
+              <div className="flex items-center gap-2">
+                <BarChart3 className="h-4 w-4 text-[#00753A]" />
+                <h3 className="text-base font-semibold text-slate-900">
+                  Analítica Agronómica Comparativa
+                </h3>
+              </div>
+              <p className="mt-1 text-xs text-slate-500">
+                Vista gerencial para {profile?.rol} · Límite máximo de consulta: 90 días
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-end gap-2">
+              {(['24h', '7d', '30d', 'custom'] as const).map((p) => (
+                <button
+                  key={p}
+                  type="button"
+                  onClick={() => setAnalyticsPeriod(p)}
+                  className={`rounded-full px-3.5 py-1.5 text-xs font-semibold transition-colors ${
+                    analyticsPeriod === p
+                      ? 'bg-[#00753A] text-white'
+                      : 'bg-[#F4F6F5] text-slate-700 hover:bg-[#E2EFE6]'
+                  }`}
+                >
+                  {p === 'custom' ? 'Personalizado' : p}
+                </button>
+              ))}
+              {analyticsPeriod === 'custom' && (
+                <div className="flex items-center gap-2">
+                  <input
+                    type="date"
+                    aria-label="Fecha inicio"
+                    value={customStartDate}
+                    onChange={(e) => setCustomStartDate(e.target.value)}
+                    className="rounded-xl border border-slate-200 bg-[#F4F6F5] px-2.5 py-1.5 text-xs text-slate-800"
+                  />
+                  <span className="text-xs text-slate-400">–</span>
+                  <input
+                    type="date"
+                    aria-label="Fecha término"
+                    value={customEndDate}
+                    onChange={(e) => setCustomEndDate(e.target.value)}
+                    className="rounded-xl border border-slate-200 bg-[#F4F6F5] px-2.5 py-1.5 text-xs text-slate-800"
+                  />
+                </div>
+              )}
+            </div>
+          </div>
+
+          {periodError && (
+            <p role="alert" className="rounded-xl bg-[#FDF7F7] px-3.5 py-2 text-xs font-medium text-[#9E2A2B]">
+              {periodError}
+            </p>
+          )}
+
+          <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
+            {/* Gráfico 1: Comparativa Multi-Instalación Normalizada */}
+            <div className="rounded-2xl bg-[#F4F6F5] p-4">
+              <h4 className="text-sm font-semibold text-slate-900">
+                Cumplimiento de Rango Objetivo por Instalación (%)
+              </h4>
+              <p className="mb-3 text-xs text-slate-500">
+                Normalizado según umbrales de sensores · Incluye tamaño muestral (n)
+              </p>
+              <div className="h-[240px] w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart
+                    data={complianceRows.map((row) => ({
+                      label: `${row.id_sistema} (n=${row.n})`,
+                      cumplimiento: row.compliancePct ?? 0,
+                      hasData: row.compliancePct !== null,
+                    }))}
+                  >
+                    <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
+                    <XAxis dataKey="label" tick={{ fontSize: 11, fill: '#475569' }} />
+                    <YAxis domain={[0, 100]} unit="%" tick={{ fontSize: 11, fill: '#475569' }} />
+                    <Tooltip />
+                    <Bar dataKey="cumplimiento" name="% En rango" fill="#00753A" radius={[8, 8, 0, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+              <div className="mt-3 flex flex-wrap gap-2">
+                {complianceRows.map((row) => (
+                  <span
+                    key={row.id_sistema}
+                    className="rounded-full bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 tabular-nums"
+                  >
+                    {row.id_sistema}:{' '}
+                    {row.compliancePct === null
+                      ? 'Sin rango definido'
+                      : `${row.compliancePct}% (n = ${row.n})`}
+                    {row.fotoperiodoLogradoHoras !== null && row.fotoperiodoPlanHoras !== null
+                      ? ` · Luz ${row.fotoperiodoLogradoHoras}/${row.fotoperiodoPlanHoras}h`
+                      : ''}
+                  </span>
+                ))}
+              </div>
+            </div>
+
+            {/* Gráfico 2: Correlación Caudal vs Consumo Hídrico */}
+            <div className="rounded-2xl bg-[#F4F6F5] p-4">
+              <div className="flex items-center justify-between gap-2">
+                <h4 className="text-sm font-semibold text-slate-900">
+                  Correlación Caudal vs. Consumo Hídrico
+                </h4>
+                <span className="rounded-full bg-[#F3E5D8] px-2.5 py-0.5 text-[10px] font-semibold text-[#5C3419]">
+                  Indicio operativo
+                </span>
+              </div>
+              <p className="mb-3 text-xs text-slate-500">
+                Barras: Consumo hídrico (L) · Línea: Caudal (L/min) — No constituye diagnóstico definitivo
+              </p>
+              <div className="h-[240px] w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <ComposedChart data={correlationSeries}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
+                    <XAxis dataKey="bucket" tick={{ fontSize: 10, fill: '#475569' }} />
+                    <YAxis yAxisId="left" tick={{ fontSize: 11, fill: '#475569' }} />
+                    <YAxis yAxisId="right" orientation="right" tick={{ fontSize: 11, fill: '#475569' }} />
+                    <Tooltip />
+                    <Legend wrapperStyle={{ fontSize: 11 }} />
+                    <Bar
+                      yAxisId="left"
+                      dataKey="consumo_hidrico"
+                      name="Consumo hídrico (L)"
+                      fill="#DCE7E1"
+                      radius={[6, 6, 0, 0]}
+                    />
+                    <Line
+                      yAxisId="right"
+                      type="monotone"
+                      dataKey="caudal"
+                      name="Caudal (L/min)"
+                      stroke="#00753A"
+                      strokeWidth={2}
+                      dot={false}
+                    />
+                  </ComposedChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* MODAL CON PORTAL PARA RESOLUCIÓN DE ALERTAS / ACCIÓN CORRECTIVA */}
+      {resolveModalState &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="resolve-alert-modal-title"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-xs"
+            onClick={() => {
+              if (!resolveModalState.busy) setResolveModalState(null);
+            }}
+          >
+            <form
+              onSubmit={(e) => void handleSubmitResolveModal(e)}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-md space-y-4 rounded-3xl bg-white p-6 shadow-xl"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h3
+                    id="resolve-alert-modal-title"
+                    className="text-base font-bold text-slate-900"
+                  >
+                    {resolveModalState.mode === 'edit_action'
+                      ? 'Editar Acción Correctiva'
+                      : resolveModalState.mode === 'batch'
+                        ? `Resolver ${resolveModalState.alerts.length} alertas en lote`
+                        : 'Resolver Alerta con Trazabilidad'}
+                  </h3>
+                  <p className="mt-1 text-xs text-slate-500">
+                    {resolveModalState.mode === 'batch'
+                      ? `Se cerrarán ${resolveModalState.alerts.length} alertas del mismo alcance con esta causa raíz.`
+                      : `Sensor ${resolveModalState.alerts[0]?.id_sensor} (${resolveModalState.alerts[0]?.id_sistema})`}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={resolveModalState.busy}
+                  onClick={() => setResolveModalState(null)}
+                  aria-label="Cerrar modal"
+                  className="rounded-full p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              {resolveModalState.mode !== 'edit_action' && (
+                <div>
+                  <label
+                    htmlFor="alert-causa-raiz"
+                    className="mb-1.5 block text-xs font-semibold text-slate-700"
+                  >
+                    Causa raíz (obligatoria)
+                  </label>
+                  <select
+                    id="alert-causa-raiz"
+                    value={resolveModalState.causaRaiz}
+                    onChange={(e) =>
+                      setResolveModalState((prev) =>
+                        prev ? { ...prev, causaRaiz: e.target.value as CausaRaizAlerta } : null,
+                      )
+                    }
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-[#00753A] focus:outline-none"
+                  >
+                    {CAUSAS_RAIZ_ALERTA.map((causa) => (
+                      <option key={causa} value={causa}>
+                        {causa}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div>
+                <label
+                  htmlFor="alert-accion-correctiva"
+                  className="mb-1.5 block text-xs font-semibold text-slate-700"
+                >
+                  Acción correctiva{' '}
+                  {resolveModalState.mode === 'edit_action' ? '(5–300 caracteres)' : '(opcional)'}
+                </label>
+                <textarea
+                  id="alert-accion-correctiva"
+                  rows={3}
+                  maxLength={300}
+                  value={resolveModalState.accionCorrectiva}
+                  onChange={(e) =>
+                    setResolveModalState((prev) =>
+                      prev ? { ...prev, accionCorrectiva: e.target.value, error: null } : null,
+                    )
+                  }
+                  placeholder="Ej. Limpieza de boquillas en línea principal y verificación de presión."
+                  className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-[#00753A] focus:outline-none"
+                />
+              </div>
+
+              {resolveModalState.error && (
+                <p role="alert" className="rounded-xl bg-[#FDF7F7] px-3 py-2 text-xs font-medium text-[#9E2A2B]">
+                  {resolveModalState.error}
+                </p>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  disabled={resolveModalState.busy}
+                  onClick={() => setResolveModalState(null)}
+                  className="rounded-xl px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={resolveModalState.busy}
+                  className="rounded-xl bg-[#00753A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#00612F] disabled:opacity-50"
+                >
+                  {resolveModalState.busy
+                    ? 'Guardando...'
+                    : resolveModalState.mode === 'edit_action'
+                      ? 'Guardar acción'
+                      : 'Confirmar resolución'}
+                </button>
+              </div>
+            </form>
+          </div>,
+          document.body,
+        )}
     </section>
   );
 }

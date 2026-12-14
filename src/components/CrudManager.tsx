@@ -48,6 +48,12 @@ import {
   type Sensor,
   type TipoVariable,
 } from '../types/domain';
+import {
+  CLOCK_SYNC_INTERVAL_MS,
+  CONNECTION_REFRESH_INTERVAL_MS,
+  inferConnectionStatus,
+  measureServerClockOffsetMs,
+} from '../utils/connectionStatus';
 import { formatVariableLabel } from '../utils/formatters';
 import CustomSelect from './CustomSelect';
 
@@ -237,6 +243,8 @@ export default function CrudManager({ profile, userUid, userEmail }: CrudManager
   const [senFeedback, setSenFeedback] = useState<{ type: 'error' | 'ok'; text: string } | null>(
     null,
   );
+  const [serverOffsetMs, setServerOffsetMs] = useState(0);
+  const [clockTickMs, setClockTickMs] = useState(() => Date.now());
 
   useEffect(() => {
     if (!profile) return;
@@ -260,6 +268,25 @@ export default function CrudManager({ profile, userUid, userEmail }: CrudManager
       unsubSen();
     };
   }, [profile]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const syncClock = () => {
+      void measureServerClockOffsetMs().then((offset) => {
+        if (!cancelled) setServerOffsetMs(offset);
+      });
+    };
+    syncClock();
+    const syncTimer = window.setInterval(syncClock, CLOCK_SYNC_INTERVAL_MS);
+    const tickTimer = window.setInterval(() => {
+      setClockTickMs(Date.now());
+    }, CONNECTION_REFRESH_INTERVAL_MS);
+    return () => {
+      cancelled = true;
+      window.clearInterval(syncTimer);
+      window.clearInterval(tickTimer);
+    };
+  }, []);
 
   // Cierre de drawer y modales con Escape
   useEffect(() => {
@@ -1616,15 +1643,23 @@ export default function CrudManager({ profile, userUid, userEmail }: CrudManager
                         </button>
                       </td>
                       <td className="whitespace-nowrap px-4 py-3">
-                        <span
-                          className={`inline-flex whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-semibold ${
-                            inst.estado_conexion === 'En línea'
-                              ? 'bg-[#E2EFE6] text-[#1B432C]'
-                              : 'bg-slate-100 text-slate-600'
-                          }`}
-                        >
-                          {inst.estado_conexion}
-                        </span>
+                        {(() => {
+                          const liveStatus = inferConnectionStatus(inst.ultima_comunicacion, {
+                            nowMs: clockTickMs,
+                            serverOffsetMs,
+                          });
+                          return (
+                            <span
+                              className={`inline-flex whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                                liveStatus === 'En línea'
+                                  ? 'bg-[#E2EFE6] text-[#1B432C]'
+                                  : 'bg-slate-100 text-slate-600'
+                              }`}
+                            >
+                              {liveStatus}
+                            </span>
+                          );
+                        })()}
                       </td>
                       {isAdmin && (
                         <td

@@ -6,6 +6,16 @@ import {
   RefreshCw,
   ShieldCheck,
 } from 'lucide-react';
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Legend,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
 import { logAuditEvent, subscribeAuditLogs } from '../security/auditService';
 import { verifyTelemetrySignatures } from '../security/cryptoService';
 import {
@@ -28,6 +38,17 @@ import {
   type Sensor,
   type TipoVariable,
 } from '../types/domain';
+import {
+  calculateMttrStats,
+  computeRootCauseDistribution,
+  computeSystemComplianceRows,
+} from '../utils/analytics';
+import {
+  CLOCK_SYNC_INTERVAL_MS,
+  CONNECTION_REFRESH_INTERVAL_MS,
+  inferConnectionStatus,
+  measureServerClockOffsetMs,
+} from '../utils/connectionStatus';
 import { formatVariableLabel } from '../utils/formatters';
 
 interface ManagementReportProps {
@@ -136,6 +157,8 @@ export default function ManagementReport({
   const [verifiedCount, setVerifiedCount] = useState<number>(0);
   const [reportGeneratedAt, setReportGeneratedAt] = useState<Date>(() => new Date());
   const [refreshing, setRefreshing] = useState(false);
+  const [serverOffsetMs, setServerOffsetMs] = useState(0);
+  const [clockTickMs, setClockTickMs] = useState(() => Date.now());
 
   useEffect(() => {
     if (!profile) return;
@@ -161,6 +184,44 @@ export default function ManagementReport({
       unsubLog();
     };
   }, [profile]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const syncClock = () => {
+      void measureServerClockOffsetMs().then((offset) => {
+        if (!cancelled) setServerOffsetMs(offset);
+      });
+    };
+    syncClock();
+    const syncTimer = window.setInterval(syncClock, CLOCK_SYNC_INTERVAL_MS);
+    const tickTimer = window.setInterval(() => {
+      setClockTickMs(Date.now());
+    }, CONNECTION_REFRESH_INTERVAL_MS);
+    return () => {
+      cancelled = true;
+      window.clearInterval(syncTimer);
+      window.clearInterval(tickTimer);
+    };
+  }, []);
+
+  const complianceRows = useMemo(
+    () => computeSystemComplianceRows(instalaciones, sensores, mediciones),
+    [instalaciones, sensores, mediciones],
+  );
+
+  const mttrStats = useMemo(() => calculateMttrStats(alertas), [alertas]);
+  const rootCauseData = useMemo(() => computeRootCauseDistribution(alertas), [alertas]);
+  const resolvedAlertsTrace = useMemo(
+    () => alertas.filter((a) => a.estado === 'Resuelta'),
+    [alertas],
+  );
+  const alertHealthSummary = useMemo(() => {
+    const criticas = alertas.filter((a) => a.nivel === 'Crítica').length;
+    const advertencias = alertas.filter((a) => a.nivel === 'Advertencia').length;
+    const activas = alertas.filter((a) => a.estado === 'Activa').length;
+    const resueltas = alertas.filter((a) => a.estado === 'Resuelta').length;
+    return { criticas, advertencias, activas, resueltas };
+  }, [alertas]);
 
   useEffect(() => {
     let cancelled = false;
@@ -373,6 +434,10 @@ export default function ManagementReport({
                   const cultCount = cultivos.filter((c) => c.id_sistema === inst.id_sistema).length;
                   const senCount = sensores.filter((s) => s.id_sistema === inst.id_sistema).length;
                   const lastMed = mediciones.find((m) => m.id_sistema === inst.id_sistema);
+                  const liveStatus = inferConnectionStatus(inst.ultima_comunicacion, {
+                    nowMs: clockTickMs,
+                    serverOffsetMs,
+                  });
                   return (
                     <tr key={inst.id} className="hover:bg-slate-50/70">
                       <td className="whitespace-nowrap px-4 py-3 font-sans font-medium text-slate-800 tabular-nums">
@@ -391,12 +456,12 @@ export default function ManagementReport({
                       <td className="whitespace-nowrap px-4 py-3">
                         <span
                           className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-medium ${
-                            inst.estado_conexion === 'En línea'
+                            liveStatus === 'En línea'
                               ? 'bg-[#E2EFE6] text-[#1B432C]'
                               : 'bg-[#F3E5D8] text-[#5C3419]'
                           }`}
                         >
-                          {inst.estado_conexion}
+                          {liveStatus}
                         </span>
                       </td>
                       <td className="whitespace-nowrap px-4 py-3 text-right text-xs text-slate-600 tabular-nums">
@@ -638,6 +703,164 @@ export default function ManagementReport({
             ))}
           </div>
         )}
+      </div>
+
+      {/* 5. Cumplimiento de Banda Óptima (Time in Range 100%) */}
+      <div className="print-break-inside-avoid rounded-3xl border-0 bg-white p-6 shadow-[0_2px_12px_rgba(15,23,42,0.03)]">
+        <h3 className="text-base font-semibold text-slate-900">
+          5. Cumplimiento de Banda Óptima (Time in Range 100%)
+        </h3>
+        <p className="mt-1 text-xs text-slate-500">
+          Porcentaje de lecturas dentro vs. fuera de rango por instalación
+        </p>
+        <div className="mt-4 h-[280px] w-full">
+          <ResponsiveContainer width="100%" height="100%">
+            <BarChart
+              data={complianceRows
+                .filter((r) => r.compliancePct !== null)
+                .map((r) => ({
+                  sistema: `${r.id_sistema} (n=${r.n})`,
+                  dentro: r.compliancePct ?? 0,
+                  fuera: r.outOfRangePct ?? 0,
+                }))}
+            >
+              <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
+              <XAxis dataKey="sistema" tick={{ fontSize: 11, fill: '#475569' }} />
+              <YAxis domain={[0, 100]} unit="%" tick={{ fontSize: 11, fill: '#475569' }} />
+              <Tooltip />
+              <Legend wrapperStyle={{ fontSize: 11 }} />
+              <Bar dataKey="dentro" stackId="tir" name="% Dentro de rango" fill="#00753A" />
+              <Bar
+                dataKey="fuera"
+                stackId="tir"
+                name="% Fuera de rango"
+                fill="#9E2A2B"
+                radius={[6, 6, 0, 0]}
+              />
+            </BarChart>
+          </ResponsiveContainer>
+        </div>
+      </div>
+
+      {/* 6. Salud Operativa de Alertas y MTTR */}
+      <div className="print-break-inside-avoid rounded-3xl border-0 bg-white p-6 shadow-[0_2px_12px_rgba(15,23,42,0.03)]">
+        <h3 className="text-base font-semibold text-slate-900">
+          6. Salud Operativa de Alertas y MTTR (n = {mttrStats.n} resueltas)
+        </h3>
+
+        <div className="mt-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <div className="rounded-2xl bg-[#F4F6F5] p-4">
+            <p className="text-xs font-medium text-slate-500">Distribución Criticidad</p>
+            <p className="mt-1 text-base font-bold text-slate-900 tabular-nums">
+              {alertHealthSummary.criticas} Críticas · {alertHealthSummary.advertencias} Adv.
+            </p>
+            <p className="mt-0.5 text-[11px] text-slate-500 tabular-nums">
+              {alertHealthSummary.activas} activas · {alertHealthSummary.resueltas} resueltas
+            </p>
+          </div>
+
+          <div className="rounded-2xl bg-[#E2EFE6] p-4">
+            <p className="text-xs font-medium text-[#1B432C]/80">MTTR Promedio</p>
+            <p className="mt-1 text-xl font-bold text-[#1B432C] tabular-nums">
+              {mttrStats.averageMin !== null ? `${mttrStats.averageMin} min` : 'Sin datos'}
+            </p>
+          </div>
+
+          <div className="rounded-2xl bg-[#DCE7E1] p-4">
+            <p className="text-xs font-medium text-[#1D3B2C]/80">MTTR Mediana</p>
+            <p className="mt-1 text-xl font-bold text-[#1D3B2C] tabular-nums">
+              {mttrStats.medianMin !== null ? `${mttrStats.medianMin} min` : 'Sin datos'}
+            </p>
+          </div>
+
+          <div className="rounded-2xl bg-[#F3E5D8] p-4">
+            <p className="text-xs font-medium text-[#5C3419]/80">MTTR Percentil 90 (p90)</p>
+            <p className="mt-1 text-base font-bold text-[#5C3419] tabular-nums">
+              {mttrStats.p90Min !== null
+                ? `${mttrStats.p90Min} min`
+                : `Datos insuficientes (n = ${mttrStats.n})`}
+            </p>
+          </div>
+        </div>
+
+        <div className="mt-5 h-[260px] w-full">
+          <ResponsiveContainer width="100%" height="100%">
+            <BarChart data={rootCauseData}>
+              <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
+              <XAxis dataKey="causa" tick={{ fontSize: 11, fill: '#475569' }} />
+              <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: '#475569' }} />
+              <Tooltip />
+              <Bar dataKey="total" name="Alertas resueltas" fill="#1B432C" radius={[8, 8, 0, 0]} />
+            </BarChart>
+          </ResponsiveContainer>
+        </div>
+      </div>
+
+      {/* 7. Tabla de Trazabilidad de Alertas Resueltas */}
+      <div className="print-break-inside-avoid rounded-3xl border-0 bg-white p-6 shadow-[0_2px_12px_rgba(15,23,42,0.03)] print:mb-0">
+        <h3 className="text-base font-semibold text-slate-900">
+          7. Trazabilidad de Alertas Resueltas ({resolvedAlertsTrace.length})
+        </h3>
+        <div className="print-table-wrapper mt-4 overflow-x-auto">
+          <table className="w-full border-collapse text-left text-xs">
+            <thead>
+              <tr className="bg-slate-50/70 text-[11px] font-semibold tracking-wider text-slate-400 uppercase">
+                <th className="px-3 py-2.5">Instalación</th>
+                <th className="px-3 py-2.5">Variable</th>
+                <th className="px-3 py-2.5">Criticidad</th>
+                <th className="px-3 py-2.5">Causa raíz</th>
+                <th className="px-3 py-2.5">Responsable</th>
+                <th className="px-3 py-2.5">Resuelta en</th>
+                <th className="px-3 py-2.5 text-right">Respuesta</th>
+                <th className="px-3 py-2.5">Acción correctiva</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {resolvedAlertsTrace.length === 0 ? (
+                <tr>
+                  <td colSpan={8} className="px-3 py-6 text-center text-slate-500">
+                    No hay alertas resueltas con trazabilidad registrada.
+                  </td>
+                </tr>
+              ) : (
+                resolvedAlertsTrace.map((a) => {
+                  const startMs = Date.parse(a.timestamp);
+                  const endMs = a.resuelta_en ? Date.parse(a.resuelta_en) : Number.NaN;
+                  const diffMin =
+                    !Number.isNaN(startMs) && !Number.isNaN(endMs)
+                      ? `${Math.max(0, Number(((endMs - startMs) / 60_000).toFixed(1)))} min`
+                      : '—';
+                  return (
+                    <tr key={a.id}>
+                      <td className="whitespace-nowrap px-3 py-2.5 font-medium text-slate-900 tabular-nums">
+                        {a.id_sistema}
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2.5 text-slate-700">
+                        {formatVariableLabel(a.tipo_variable)}
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2.5 text-slate-700">{a.nivel}</td>
+                      <td className="whitespace-nowrap px-3 py-2.5 font-medium text-[#1B432C]">
+                        {a.causa_raiz ?? 'No registrada'}
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2.5 text-slate-700">
+                        {a.resuelta_por ?? '—'}
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2.5 text-slate-600 tabular-nums">
+                        {a.resuelta_en ? formatEditorialDateTime(a.resuelta_en) : '—'}
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2.5 text-right font-semibold text-slate-800 tabular-nums">
+                        {diffMin}
+                      </td>
+                      <td className="max-w-xs px-3 py-2.5 text-slate-600">
+                        {a.accion_correctiva ?? 'Sin detalle'}
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
       </div>
     </section>
   );
