@@ -341,7 +341,7 @@ export default function SecurityAudit({ profile }: SecurityAuditProps) {
                 Evidencia de Cifrado en Reposo (AES-GCM)
               </h3>
               <p className="text-xs text-slate-500">
-                Datos sensibles cifrados en Firestore y descifrados en memoria
+                Datos sensibles cifrados en Firestore y descifrados vía servidor autorizado
               </p>
             </div>
           </div>
@@ -357,7 +357,7 @@ export default function SecurityAudit({ profile }: SecurityAuditProps) {
                       {inst.id_sistema} · {inst.nombre}
                     </p>
                     <span className="rounded-full bg-[#E2EFE6] px-2.5 py-0.5 text-[11px] font-semibold text-[#1B432C]">
-                      Descifrado en memoria
+                      Descifrado autorizado
                     </span>
                   </div>
                   <p className="text-xs text-slate-700">

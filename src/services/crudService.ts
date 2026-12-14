@@ -14,7 +14,11 @@ import {
 } from 'firebase/firestore';
 import { db } from '../firebase/config';
 import { logAuditEvent } from '../security/auditService';
-import { decryptData, encryptData, sanitizeInput } from '../security/cryptoService';
+import {
+  decryptSensitiveFields,
+  encryptSensitiveFields,
+  sanitizeInput,
+} from '../security/cryptoService';
 import type { UserRole } from '../types/auth';
 import {
   ESTADOS_CONEXION,
@@ -129,33 +133,64 @@ export function subscribeInstalaciones(
       const currentSeq = ++seq;
       void (async () => {
         try {
-          const items = await Promise.all(
-            snapshot.docs.map(async (docSnap): Promise<Instalacion> => {
-              const data = docSnap.data();
-              const ubicacionCifrada = String(data.ubicacion_cifrada ?? '');
-              const ubicacionDescifrada = ubicacionCifrada
-                ? await decryptData(ubicacionCifrada)
-                : '';
+          const rawDocs = snapshot.docs.map((docSnap) => {
+            const data = docSnap.data();
+            return {
+              id: docSnap.id,
+              data,
+              ubicacionCifrada: String(data.ubicacion_cifrada ?? ''),
+            };
+          });
 
-              const estado: EstadoConexion = isValidEnum(
-                data.estado_conexion,
-                ESTADOS_CONEXION,
-              )
-                ? data.estado_conexion
-                : 'Desconectado';
+          const nonEmptyPayloads = rawDocs
+            .map((item) => item.ubicacionCifrada)
+            .filter((val) => val.length > 0);
 
-              return {
-                id: docSnap.id,
-                id_sistema: String(data.id_sistema ?? ''),
-                nombre: String(data.nombre ?? ''),
-                ubicacion_cifrada: ubicacionCifrada,
-                ubicacion_descifrada: ubicacionDescifrada,
-                token_dispositivo_cifrado: String(data.token_dispositivo_cifrado ?? ''),
-                estado_conexion: estado,
-                ultima_comunicacion: String(data.ultima_comunicacion ?? ''),
-              };
-            }),
-          );
+          const decryptedMap = new Map<string, string>();
+          if (nonEmptyPayloads.length > 0) {
+            try {
+              const results = await decryptSensitiveFields(nonEmptyPayloads);
+              nonEmptyPayloads.forEach((cipher, idx) => {
+                const item = results[idx];
+                decryptedMap.set(
+                  cipher,
+                  item?.ok ? item.value : (item?.value || 'Error de descifrado en servidor.'),
+                );
+              });
+            } catch {
+              nonEmptyPayloads.forEach((cipher) => {
+                decryptedMap.set(
+                  cipher,
+                  'Descifrado pendiente (servicio criptográfico no disponible)',
+                );
+              });
+            }
+          }
+
+          const items = rawDocs.map((item): Instalacion => {
+            const { data, ubicacionCifrada } = item;
+            const ubicacionDescifrada = ubicacionCifrada
+              ? (decryptedMap.get(ubicacionCifrada) ?? '')
+              : '';
+
+            const estado: EstadoConexion = isValidEnum(
+              data.estado_conexion,
+              ESTADOS_CONEXION,
+            )
+              ? data.estado_conexion
+              : 'Desconectado';
+
+            return {
+              id: item.id,
+              id_sistema: String(data.id_sistema ?? ''),
+              nombre: String(data.nombre ?? ''),
+              ubicacion_cifrada: ubicacionCifrada,
+              ubicacion_descifrada: ubicacionDescifrada,
+              token_dispositivo_cifrado: String(data.token_dispositivo_cifrado ?? ''),
+              estado_conexion: estado,
+              ultima_comunicacion: String(data.ultima_comunicacion ?? ''),
+            };
+          });
 
           if (currentSeq === seq) {
             onData(items);
@@ -190,9 +225,9 @@ export async function createInstalacion(
 
   await assertUniqueCode('instalaciones', 'id_sistema', idSistema);
 
-  const ubicacionCifrada = await encryptData(ubicacion);
   const rawToken = generateDeviceToken();
-  const tokenCifrado = await encryptData(rawToken);
+  const { encrypted } = await encryptSensitiveFields([ubicacion, rawToken]);
+  const [ubicacionCifrada, tokenCifrado] = encrypted;
   const ultimaComunicacion = new Date().toISOString();
 
   try {
@@ -240,8 +275,10 @@ export async function updateInstalacion(
   }
 
   const existingToken = String(existingSnap.data().token_dispositivo_cifrado ?? '');
-  const tokenCifrado = existingToken || (await encryptData(generateDeviceToken()));
-  const ubicacionCifrada = await encryptData(ubicacion);
+  const fieldsToEncrypt = existingToken ? [ubicacion] : [ubicacion, generateDeviceToken()];
+  const { encrypted } = await encryptSensitiveFields(fieldsToEncrypt);
+  const ubicacionCifrada = encrypted[0];
+  const tokenCifrado = existingToken || encrypted[1];
   const ultimaComunicacion = new Date().toISOString();
 
   try {

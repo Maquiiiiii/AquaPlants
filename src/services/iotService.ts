@@ -14,11 +14,13 @@ import {
 import { db } from '../firebase/config';
 import { logAuditEvent } from '../security/auditService';
 import {
-  decryptData,
-  encryptData,
   generateSHA256Hash,
   sanitizeInput,
 } from '../security/cryptoService';
+import {
+  decryptOfflinePayload,
+  encryptOfflinePayload,
+} from '../security/offlineCrypto';
 import type { CrudActor } from './crudService';
 import {
   ESTADOS_ALERTA,
@@ -305,7 +307,7 @@ export async function encolarMedicionOffline(
     timestamp: new Date().toISOString(),
   };
 
-  const encrypted = await encryptData(JSON.stringify(payload));
+  const encrypted = await encryptOfflinePayload(JSON.stringify(payload));
   const currentQueue = readEncryptedQueueFromStorage();
   const updatedQueue = [...currentQueue, encrypted];
   writeEncryptedQueueToStorage(updatedQueue);
@@ -328,7 +330,7 @@ export async function sincronizarColaOffline(
 
   for (const cipherPayload of queue) {
     try {
-      const decryptedJson = await decryptData(cipherPayload);
+      const decryptedJson = await decryptOfflinePayload(cipherPayload);
       const parsed = JSON.parse(decryptedJson) as Partial<OfflineMedicionPayload>;
 
       if (
