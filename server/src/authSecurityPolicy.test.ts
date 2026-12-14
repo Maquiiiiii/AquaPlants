@@ -5,6 +5,7 @@ import {
   computeLockoutStatus,
   normalizeAndValidateEmail,
   sanitizeLoginReason,
+  validateSecurityPolicyInput,
   type AuthSecurityPolicy,
 } from './authSecurityService.js';
 import { evaluateRateLimit, type RateLimitEntry } from './rateLimiter.js';
@@ -74,4 +75,23 @@ test('normalizeAndValidateEmail and sanitizeLoginReason enforce strict bounds', 
 
   const cleaned = sanitizeLoginReason('<script>alert(1)</script> Credenciales inválidas');
   assert.equal(cleaned, 'alert(1) Credenciales inválidas');
+});
+
+test('validateSecurityPolicyInput accepts valid integer bounds and rejects invalid values', () => {
+  assert.deepEqual(validateSecurityPolicyInput(3, 1), {
+    max_intentos_fallidos: 3,
+    tiempo_bloqueo_minutos: 1,
+  });
+  assert.deepEqual(validateSecurityPolicyInput(15, 120), {
+    max_intentos_fallidos: 15,
+    tiempo_bloqueo_minutos: 120,
+  });
+
+  assert.throws(() => validateSecurityPolicyInput(2, 15), /max_intentos_fallidos/);
+  assert.throws(() => validateSecurityPolicyInput(16, 15), /max_intentos_fallidos/);
+  assert.throws(() => validateSecurityPolicyInput(4.5, 15), /max_intentos_fallidos/);
+  assert.throws(() => validateSecurityPolicyInput('5', 15), /max_intentos_fallidos/);
+  assert.throws(() => validateSecurityPolicyInput(5, 0), /tiempo_bloqueo_minutos/);
+  assert.throws(() => validateSecurityPolicyInput(5, 121), /tiempo_bloqueo_minutos/);
+  assert.throws(() => validateSecurityPolicyInput(5, 10.5), /tiempo_bloqueo_minutos/);
 });

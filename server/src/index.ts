@@ -54,7 +54,9 @@ import {
 import {
   checkAccountLoginStatus,
   clearAccountLoginFailures,
+  getAdminSecurityPolicy,
   recordAccountLoginFailure,
+  updateAdminSecurityPolicy,
 } from './authSecurityService.js';
 import {
   buildServerAuditEntry,
@@ -815,6 +817,51 @@ app.patch(
         error instanceof Error ? error.message : 'Error al actualizar asignaciones del usuario.';
       const status = message.includes('no existe') ? 404 : 400;
       res.status(status).json({ error: message });
+    }
+  },
+);
+
+/**
+ * Consulta la política de bloqueo por fuerza bruta (exclusivo Administrador).
+ */
+app.get(
+  '/api/admin/security-policy',
+  requireRole(['Administrador']),
+  async (_req: AuthenticatedRequest, res: Response) => {
+    try {
+      const policy = await getAdminSecurityPolicy();
+      res.json(policy);
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Error al obtener política de seguridad.';
+      res.status(500).json({ error: message });
+    }
+  },
+);
+
+/**
+ * Actualiza los parámetros de bloqueo por fuerza bruta en `configuraciones/seguridad_auth` (exclusivo Administrador).
+ */
+app.put(
+  '/api/admin/security-policy',
+  requireRole(['Administrador']),
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const body = req.body as {
+        max_intentos_fallidos?: unknown;
+        tiempo_bloqueo_minutos?: unknown;
+      };
+      const updated = await updateAdminSecurityPolicy(
+        req.authUser!,
+        body?.max_intentos_fallidos,
+        body?.tiempo_bloqueo_minutos,
+        auditHmacSecret,
+      );
+      res.json(updated);
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Error al actualizar política de seguridad.';
+      res.status(400).json({ error: message });
     }
   },
 );

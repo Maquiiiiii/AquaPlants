@@ -1,6 +1,11 @@
 import crypto from 'node:crypto';
-import { computeAuditHmac, sanitizeAuditDetail, type AuditCanonicalPayload } from './auditEngine.js';
-import { getAdminFirestore } from './authMiddleware.js';
+import {
+  buildServerAuditEntry,
+  computeAuditHmac,
+  sanitizeAuditDetail,
+  type AuditCanonicalPayload,
+} from './auditEngine.js';
+import { getAdminFirestore, type AuthenticatedUser } from './authMiddleware.js';
 
 export const DEFAULT_MAX_FAILED_ATTEMPTS = 5;
 export const DEFAULT_LOCKOUT_MINUTES = 15;
@@ -249,4 +254,102 @@ export async function clearAccountLoginFailures(rawEmail: unknown): Promise<void
   const email = normalizeAndValidateEmail(rawEmail);
   const firestore = getAdminFirestore();
   await firestore.collection('auth_lockouts').doc(hashEmailKey(email)).delete();
+}
+
+export const MIN_POLICY_ATTEMPTS = 3;
+export const MAX_POLICY_ATTEMPTS = 15;
+export const MIN_POLICY_LOCKOUT_MINUTES = 1;
+export const MAX_POLICY_LOCKOUT_MINUTES = 120;
+
+export interface SecurityPolicyConfig {
+  max_intentos_fallidos: number;
+  tiempo_bloqueo_minutos: number;
+  updated_at?: string;
+  updated_by?: string;
+}
+
+export function validateSecurityPolicyInput(
+  rawMaxAttempts: unknown,
+  rawLockoutMinutes: unknown,
+): { max_intentos_fallidos: number; tiempo_bloqueo_minutos: number } {
+  if (
+    typeof rawMaxAttempts !== 'number' ||
+    !Number.isInteger(rawMaxAttempts) ||
+    rawMaxAttempts < MIN_POLICY_ATTEMPTS ||
+    rawMaxAttempts > MAX_POLICY_ATTEMPTS
+  ) {
+    throw new Error(
+      `max_intentos_fallidos debe ser un entero entre ${MIN_POLICY_ATTEMPTS} y ${MAX_POLICY_ATTEMPTS}.`,
+    );
+  }
+
+  if (
+    typeof rawLockoutMinutes !== 'number' ||
+    !Number.isInteger(rawLockoutMinutes) ||
+    rawLockoutMinutes < MIN_POLICY_LOCKOUT_MINUTES ||
+    rawLockoutMinutes > MAX_POLICY_LOCKOUT_MINUTES
+  ) {
+    throw new Error(
+      `tiempo_bloqueo_minutos debe ser un entero entre ${MIN_POLICY_LOCKOUT_MINUTES} y ${MAX_POLICY_LOCKOUT_MINUTES}.`,
+    );
+  }
+
+  return {
+    max_intentos_fallidos: rawMaxAttempts,
+    tiempo_bloqueo_minutos: rawLockoutMinutes,
+  };
+}
+
+export async function getAdminSecurityPolicy(): Promise<SecurityPolicyConfig> {
+  const firestore = getAdminFirestore();
+  const docSnap = await firestore.collection('configuraciones').doc('seguridad_auth').get();
+  if (!docSnap.exists) {
+    return {
+      max_intentos_fallidos: DEFAULT_MAX_FAILED_ATTEMPTS,
+      tiempo_bloqueo_minutos: DEFAULT_LOCKOUT_MINUTES,
+    };
+  }
+
+  const data = docSnap.data() ?? {};
+  const policy = await getAuthSecurityPolicy();
+  return {
+    max_intentos_fallidos: policy.maxFailedAttempts,
+    tiempo_bloqueo_minutos: policy.lockoutMinutes,
+    updated_at: typeof data.updated_at === 'string' ? data.updated_at : undefined,
+    updated_by: typeof data.updated_by === 'string' ? data.updated_by : undefined,
+  };
+}
+
+export async function updateAdminSecurityPolicy(
+  actor: AuthenticatedUser,
+  rawMaxAttempts: unknown,
+  rawLockoutMinutes: unknown,
+  auditHmacSecret: string,
+): Promise<SecurityPolicyConfig> {
+  const validated = validateSecurityPolicyInput(rawMaxAttempts, rawLockoutMinutes);
+  const firestore = getAdminFirestore();
+  const nowIso = new Date().toISOString();
+
+  const nextDoc: SecurityPolicyConfig = {
+    ...validated,
+    updated_at: nowIso,
+    updated_by: actor.email || actor.uid,
+  };
+
+  const detalle = `Política de bloqueo actualizada: máx. ${validated.max_intentos_fallidos} intentos, bloqueo ${validated.tiempo_bloqueo_minutos} min`;
+  const auditEntry = buildServerAuditEntry(
+    actor,
+    'ACTUALIZAR_POLITICA_SEGURIDAD',
+    detalle,
+    auditHmacSecret,
+  );
+
+  const batch = firestore.batch();
+  batch.set(firestore.collection('configuraciones').doc('seguridad_auth'), nextDoc, {
+    merge: true,
+  });
+  batch.set(firestore.collection('audit_logs').doc(), auditEntry);
+  await batch.commit();
+
+  return nextDoc;
 }
