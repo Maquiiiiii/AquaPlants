@@ -97,6 +97,31 @@ type ChartTimePreset =
   | 'custom';
 type ChartPointSeverity = 'optimo' | 'advertencia' | 'critica';
 
+const GOLDEN_RATIO = 0.61803398875;
+const SERIES_SATURATIONS = [62, 74, 52] as const;
+const SERIES_LIGHTNESSES = [36, 46, 28] as const;
+
+function getSensorSeriesColor(index: number): string {
+  if (index === 0) return 'hsl(146, 43%, 18%)';
+  const hue = Math.round(65 + ((index * GOLDEN_RATIO) % 1) * 260);
+  const sat = SERIES_SATURATIONS[index % 3];
+  const light = SERIES_LIGHTNESSES[Math.floor(index / 3) % 3];
+  return `hsl(${hue}, ${sat}%, ${light}%)`;
+}
+
+interface MultiSensorReadingMeta {
+  id_sensor: string;
+  id_sistema: string;
+  instalacionNombre: string;
+  valor: number;
+  unidad: string;
+  alerta: boolean;
+  severity: ChartPointSeverity;
+  deviationLabel: string;
+  color: string;
+  isIsolated?: boolean;
+}
+
 interface ChartPoint {
   timestampMs: number;
   hora: string;
@@ -111,6 +136,73 @@ interface ChartPoint {
   severity: ChartPointSeverity;
   deviationLabel: string;
   isIsolated?: boolean;
+  sensorMeta?: Record<string, MultiSensorReadingMeta>;
+  [seriesKey: string]:
+    | number
+    | string
+    | boolean
+    | null
+    | undefined
+    | Record<string, MultiSensorReadingMeta>;
+}
+
+function evaluateReadingSeverity(
+  m: Medicion,
+  thresholds: { umbralMin: number; umbralMax: number } | null,
+): { severity: ChartPointSeverity; deviationLabel: string; inRange: boolean } {
+  const unitLabel = formatUnit(m.unidad);
+  if (thresholds && thresholds.umbralMin < thresholds.umbralMax) {
+    const isCriticalReservoir =
+      m.tipo_variable === 'nivel_reservorio' && m.valor <= 5;
+    const belowMin = m.valor < thresholds.umbralMin;
+    const aboveMax = m.valor > thresholds.umbralMax;
+
+    if (!belowMin && !aboveMax && !isCriticalReservoir) {
+      return {
+        severity: 'optimo',
+        deviationLabel: 'Dentro de rango',
+        inRange: true,
+      };
+    }
+
+    if (isCriticalReservoir) {
+      return {
+        severity: 'critica',
+        deviationLabel: 'Nivel crítico (<= 5% cavitación)',
+        inRange: false,
+      };
+    }
+
+    const threshold = belowMin ? thresholds.umbralMin : thresholds.umbralMax;
+    const diff = Math.abs(Number((m.valor - threshold).toFixed(2)));
+    const rangeSpan = Math.max(
+      Math.abs(thresholds.umbralMax - thresholds.umbralMin),
+      1,
+    );
+    const base = Math.abs(threshold) > 0 ? Math.abs(threshold) : rangeSpan;
+    const relDev = Math.abs(m.valor - threshold) / base;
+    return {
+      severity: relDev > 0.2 ? 'critica' : 'advertencia',
+      deviationLabel: belowMin
+        ? `-${diff} ${unitLabel} bajo mín. ${thresholds.umbralMin}`
+        : `+${diff} ${unitLabel} sobre máx. ${thresholds.umbralMax}`,
+      inRange: false,
+    };
+  }
+
+  if (m.alerta) {
+    return {
+      severity: 'advertencia',
+      deviationLabel: 'Fuera de rango',
+      inRange: false,
+    };
+  }
+
+  return {
+    severity: 'optimo',
+    deviationLabel: 'Dentro de rango',
+    inRange: true,
+  };
 }
 
 const MONTH_NAMES_ES = [
@@ -255,23 +347,77 @@ interface CustomTooltipProps {
   payload?: Array<{ payload?: ChartPoint }>;
 }
 
+function getSeverityBadge(severity: ChartPointSeverity): {
+  style: string;
+  label: string;
+} {
+  if (severity === 'critica') {
+    return { style: 'bg-[#FAD5CE] text-[#5C1D16]', label: 'Crítica' };
+  }
+  if (severity === 'advertencia') {
+    return { style: 'bg-[#F3E5D8] text-[#5C3419]', label: 'Advertencia' };
+  }
+  return { style: 'bg-[#E2EFE6] text-[#1B432C]', label: 'Óptimo' };
+}
+
 function TelemetryTooltip({ active, payload }: CustomTooltipProps) {
   const point = payload?.[0]?.payload;
-  if (!active || !point || point.valor === null) return null;
+  if (!active || !point) return null;
 
-  const badgeStyle =
-    point.severity === 'critica'
-      ? 'bg-[#FAD5CE] text-[#5C1D16]'
-      : point.severity === 'advertencia'
-        ? 'bg-[#F3E5D8] text-[#5C3419]'
-        : 'bg-[#E2EFE6] text-[#1B432C]';
+  if (point.sensorMeta) {
+    const entries = Object.values(point.sensorMeta).sort((a, b) =>
+      a.id_sensor.localeCompare(b.id_sensor),
+    );
+    if (entries.length === 0) return null;
 
-  const badgeLabel =
-    point.severity === 'critica'
-      ? 'Crítica'
-      : point.severity === 'advertencia'
-        ? 'Advertencia'
-        : 'Óptimo';
+    return (
+      <div className="max-w-xs rounded-2xl bg-white/95 px-4 py-3 shadow-lg backdrop-blur-xs">
+        <p className="text-[11px] font-medium text-slate-500 tabular-nums">
+          {point.fullDateTime}
+        </p>
+        <div className="mt-2 space-y-2.5">
+          {entries.map((entry) => {
+            const badge = getSeverityBadge(entry.severity);
+            return (
+              <div key={entry.id_sensor} className="border-t border-slate-100 pt-2 first:border-t-0 first:pt-0">
+                <div className="flex items-center gap-2">
+                  <span
+                    className="h-2.5 w-2.5 shrink-0 rounded-full"
+                    style={{ backgroundColor: entry.color }}
+                    aria-hidden="true"
+                  />
+                  <p className="truncate text-xs font-semibold text-slate-700">
+                    {entry.instalacionNombre} ·{' '}
+                    <span className="tabular-nums">{entry.id_sensor}</span>
+                  </p>
+                </div>
+                <div className="mt-1 flex flex-wrap items-baseline justify-between gap-2 pl-4.5">
+                  <p className="text-sm font-bold text-slate-900 tabular-nums">
+                    {entry.valor}{' '}
+                    <span className="text-[11px] font-semibold text-slate-500">
+                      {formatUnit(entry.unidad)}
+                    </span>
+                  </p>
+                  <span
+                    className={`inline-flex rounded-full px-2 py-0.5 text-[10px] font-semibold ${badge.style}`}
+                  >
+                    {badge.label}
+                  </span>
+                </div>
+                <p className="mt-0.5 pl-4.5 text-[11px] font-medium text-slate-600 tabular-nums">
+                  {entry.deviationLabel}
+                </p>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  }
+
+  if (point.valor === null) return null;
+
+  const badge = getSeverityBadge(point.severity);
 
   return (
     <div className="rounded-2xl bg-white/95 px-4 py-3 shadow-lg backdrop-blur-xs">
@@ -288,8 +434,8 @@ function TelemetryTooltip({ active, payload }: CustomTooltipProps) {
         </span>
       </p>
       <div className="mt-2 flex flex-wrap items-center gap-2">
-        <span className={`inline-flex rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${badgeStyle}`}>
-          {badgeLabel}
+        <span className={`inline-flex rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${badge.style}`}>
+          {badge.label}
         </span>
         <span className="text-[11px] font-medium text-slate-600 tabular-nums">
           {point.deviationLabel}
@@ -351,6 +497,8 @@ export default function DashboardMonitor({
 
   // Filtro temporal y sensor local del gráfico de Tendencia de Telemetría IoT
   const [chartSensorId, setChartSensorId] = useState<string>('');
+  const [hiddenChartSensorIds, setHiddenChartSensorIds] = useState<string[]>([]);
+  const [hoveredChartSensorId, setHoveredChartSensorId] = useState<string | null>(null);
   const [chartTimePreset, setChartTimePreset] = useState<ChartTimePreset>('global');
   const [chartCustomMode, setChartCustomMode] = useState<'hours' | 'days' | 'dates'>('days');
   const [chartCustomHours, setChartCustomHours] = useState<string>('6');
@@ -723,36 +871,108 @@ export default function DashboardMonitor({
   ]);
 
   const chartSensorsForVariable = useMemo(() => {
-    return filteredSensores.filter((s) => s.tipo_variable === effectiveChartVariable);
+    return [...filteredSensores]
+      .filter((s) => s.tipo_variable === effectiveChartVariable)
+      .sort((a, b) => a.id_sensor.localeCompare(b.id_sensor));
   }, [filteredSensores, effectiveChartVariable]);
 
-  // Sensor 100% local al gráfico para evitar mezclar múltiples series en una misma línea continua
+  // Sensor 100% local al gráfico: por defecto 'ALL' cuando hay 2+ sensores
   const activeChartSensorId = useMemo(() => {
-    if (
-      chartSensorId &&
-      chartSensorsForVariable.some((s) => s.id_sensor === chartSensorId)
-    ) {
-      return chartSensorId;
+    if (chartSensorsForVariable.length >= 2) {
+      if (
+        chartSensorId === 'ALL' ||
+        chartSensorsForVariable.some((s) => s.id_sensor === chartSensorId)
+      ) {
+        return chartSensorId;
+      }
+      return 'ALL';
     }
-    if (chartSensorsForVariable.length > 0) return chartSensorsForVariable[0].id_sensor;
+    if (chartSensorsForVariable.length === 1) return chartSensorsForVariable[0].id_sensor;
     const firstReading = filteredMediciones.find(
       (m) => m.tipo_variable === effectiveChartVariable,
     );
     return firstReading?.id_sensor ?? null;
   }, [chartSensorId, chartSensorsForVariable, filteredMediciones, effectiveChartVariable]);
 
+  const isMultiSensorMode =
+    activeChartSensorId === 'ALL' && chartSensorsForVariable.length >= 2;
+
+  const chartSensorSeries = useMemo(() => {
+    const instNameMap = new Map(instalaciones.map((i) => [i.id_sistema, i.nombre]));
+    return chartSensorsForVariable.map((sensor, index) => ({
+      sensor,
+      index,
+      color: getSensorSeriesColor(index),
+      dataKey: `series_${sensor.id_sensor}`,
+      instalacionNombre:
+        instNameMap.get(sensor.id_sistema) ?? sensor.id_sistema,
+    }));
+  }, [chartSensorsForVariable, instalaciones]);
+
+  const visibleChartSensorSeries = useMemo(() => {
+    const visible = chartSensorSeries.filter(
+      (item) => !hiddenChartSensorIds.includes(item.sensor.id_sensor),
+    );
+    return visible.length > 0 ? visible : chartSensorSeries;
+  }, [chartSensorSeries, hiddenChartSensorIds]);
+
   const chartMediciones = useMemo(() => {
     if (!chartTimeBounds) return [] as Medicion[];
+    const visibleIds = isMultiSensorMode
+      ? new Set(visibleChartSensorSeries.map((item) => item.sensor.id_sensor))
+      : null;
     return filteredMediciones.filter((m) => {
       if (m.tipo_variable !== effectiveChartVariable) return false;
-      if (activeChartSensorId && m.id_sensor !== activeChartSensorId) return false;
+      if (visibleIds) {
+        if (!visibleIds.has(m.id_sensor)) return false;
+      } else if (activeChartSensorId && m.id_sensor !== activeChartSensorId) {
+        return false;
+      }
       const ts = Date.parse(m.timestamp);
       return !Number.isNaN(ts) && ts >= chartTimeBounds.startMs && ts <= chartTimeBounds.endMs;
     });
-  }, [filteredMediciones, effectiveChartVariable, activeChartSensorId, chartTimeBounds]);
+  }, [
+    filteredMediciones,
+    effectiveChartVariable,
+    activeChartSensorId,
+    isMultiSensorMode,
+    visibleChartSensorSeries,
+    chartTimeBounds,
+  ]);
 
-  // Determina umbrales de referencia para el gráfico según sensor activo
-  const referenceThresholds = useMemo(() => {
+  // Determina umbrales de referencia para el gráfico según sensor activo o consenso multi-sensor
+  const { referenceThresholds, hasIndividualThresholds, chartUnitBadge } = useMemo(() => {
+    if (isMultiSensorMode) {
+      const activeList = visibleChartSensorSeries.map((item) => item.sensor);
+      const first = activeList[0];
+      if (!first) {
+        return {
+          referenceThresholds: null,
+          hasIndividualThresholds: false,
+          chartUnitBadge: null as string | null,
+        };
+      }
+      const allSameThresholds = activeList.every(
+        (s) => s.umbral_min === first.umbral_min && s.umbral_max === first.umbral_max,
+      );
+      if (allSameThresholds) {
+        return {
+          referenceThresholds: {
+            umbralMin: first.umbral_min,
+            umbralMax: first.umbral_max,
+            unidad: first.unidad,
+          },
+          hasIndividualThresholds: false,
+          chartUnitBadge: first.unidad,
+        };
+      }
+      return {
+        referenceThresholds: null,
+        hasIndividualThresholds: true,
+        chartUnitBadge: first.unidad,
+      };
+    }
+
     if (activeChartSensorId) {
       const exactSensor = sensores.find(
         (s) =>
@@ -760,9 +980,13 @@ export default function DashboardMonitor({
       );
       if (exactSensor) {
         return {
-          umbralMin: exactSensor.umbral_min,
-          umbralMax: exactSensor.umbral_max,
-          unidad: exactSensor.unidad,
+          referenceThresholds: {
+            umbralMin: exactSensor.umbral_min,
+            umbralMax: exactSensor.umbral_max,
+            unidad: exactSensor.unidad,
+          },
+          hasIndividualThresholds: false,
+          chartUnitBadge: exactSensor.unidad,
         };
       }
     }
@@ -770,16 +994,31 @@ export default function DashboardMonitor({
     const matchingSensor = chartSensorsForVariable[0];
     if (matchingSensor) {
       return {
-        umbralMin: matchingSensor.umbral_min,
-        umbralMax: matchingSensor.umbral_max,
-        unidad: matchingSensor.unidad,
+        referenceThresholds: {
+          umbralMin: matchingSensor.umbral_min,
+          umbralMax: matchingSensor.umbral_max,
+          unidad: matchingSensor.unidad,
+        },
+        hasIndividualThresholds: false,
+        chartUnitBadge: matchingSensor.unidad,
       };
     }
 
-    return null;
-  }, [activeChartSensorId, effectiveChartVariable, sensores, chartSensorsForVariable]);
+    return {
+      referenceThresholds: null,
+      hasIndividualThresholds: false,
+      chartUnitBadge: null as string | null,
+    };
+  }, [
+    isMultiSensorMode,
+    visibleChartSensorSeries,
+    activeChartSensorId,
+    effectiveChartVariable,
+    sensores,
+    chartSensorsForVariable,
+  ]);
 
-  // Serie temporal ordenada con cortes por inactividad (> 5 min), severidad y detección de puntos aislados
+  // Serie temporal ordenada con cortes por inactividad (> 5 min) en serie única o pivoteo por timestampMs en modo ALL
   const { chartData, chartStats, realChartPointsCount, chartSpanMs } = useMemo(() => {
     const instNameMap = new Map(instalaciones.map((i) => [i.id_sistema, i.nombre]));
     const sorted = [...chartMediciones]
@@ -797,6 +1036,151 @@ export default function DashboardMonitor({
     }
 
     const spanMs = sorted[sorted.length - 1].tsMs - sorted[0].tsMs;
+
+    if (isMultiSensorMode) {
+      const seriesMap = new Map(
+        chartSensorSeries.map((item) => [item.sensor.id_sensor, item]),
+      );
+
+      // Identifica lecturas aisladas por sensor (brecha > 5 min antes y después)
+      const readingsBySensor = new Map<string, number[]>();
+      for (const item of sorted) {
+        const arr = readingsBySensor.get(item.m.id_sensor) ?? [];
+        arr.push(item.tsMs);
+        readingsBySensor.set(item.m.id_sensor, arr);
+      }
+      const isolatedSet = new Set<string>();
+      for (const [sensorId, timestamps] of readingsBySensor.entries()) {
+        for (let i = 0; i < timestamps.length; i += 1) {
+          const prevGap =
+            i === 0 ||
+            timestamps[i] - timestamps[i - 1] > DEFAULT_INACTIVITY_THRESHOLD_MS;
+          const nextGap =
+            i === timestamps.length - 1 ||
+            timestamps[i + 1] - timestamps[i] > DEFAULT_INACTIVITY_THRESHOLD_MS;
+          if (prevGap && nextGap) {
+            isolatedSet.add(`${sensorId}::${timestamps[i]}`);
+          }
+        }
+      }
+
+      const groupedByTs = new Map<number, typeof sorted>();
+      for (const item of sorted) {
+        const bucket = groupedByTs.get(item.tsMs);
+        if (bucket) {
+          bucket.push(item);
+        } else {
+          groupedByTs.set(item.tsMs, [item]);
+        }
+      }
+
+      let sum = 0;
+      let minVal = Number.POSITIVE_INFINITY;
+      let maxVal = Number.NEGATIVE_INFINITY;
+      let inRangeCount = 0;
+      let anomaliesCount = 0;
+
+      const points: ChartPoint[] = [];
+
+      for (const [tsMs, bucket] of groupedByTs.entries()) {
+        const d = new Date(tsMs);
+        const hora = d.toLocaleTimeString('es-CL', {
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: false,
+        });
+        const fullDateTime = d.toLocaleString('es-CL', {
+          day: '2-digit',
+          month: '2-digit',
+          year: 'numeric',
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+          hour12: false,
+        });
+
+        const firstM = bucket[0].m;
+        const point: ChartPoint = {
+          timestampMs: tsMs,
+          hora,
+          fullDateTime,
+          timestamp: firstM.timestamp,
+          valor: null,
+          id_sistema: firstM.id_sistema,
+          instalacionNombre: '',
+          id_sensor: '',
+          unidad: firstM.unidad,
+          alerta: false,
+          severity: 'optimo',
+          deviationLabel: '',
+          sensorMeta: {},
+        };
+
+        for (const { m } of bucket) {
+          const seriesInfo = seriesMap.get(m.id_sensor);
+          const sensorThresholds = seriesInfo
+            ? {
+                umbralMin: seriesInfo.sensor.umbral_min,
+                umbralMax: seriesInfo.sensor.umbral_max,
+              }
+            : null;
+          const evalResult = evaluateReadingSeverity(m, sensorThresholds);
+          if (evalResult.inRange) {
+            inRangeCount += 1;
+          } else {
+            anomaliesCount += 1;
+          }
+
+          sum += m.valor;
+          if (m.valor < minVal) minVal = m.valor;
+          if (m.valor > maxVal) maxVal = m.valor;
+
+          const instName = instNameMap.get(m.id_sistema);
+          const instalacionLabel = instName
+            ? `${m.id_sistema} · ${instName}`
+            : m.id_sistema;
+
+          point[`series_${m.id_sensor}`] = m.valor;
+          if (point.sensorMeta) {
+            point.sensorMeta[m.id_sensor] = {
+              id_sensor: m.id_sensor,
+              id_sistema: m.id_sistema,
+              instalacionNombre: instalacionLabel,
+              valor: m.valor,
+              unidad: m.unidad,
+              alerta: m.alerta,
+              severity: evalResult.severity,
+              deviationLabel: evalResult.deviationLabel,
+              color: seriesInfo?.color ?? 'hsl(146, 43%, 18%)',
+              isIsolated: isolatedSet.has(`${m.id_sensor}::${tsMs}`),
+            };
+          }
+        }
+
+        points.push(point);
+      }
+
+      const totalReal = sorted.length;
+      const latest = sorted[totalReal - 1].m;
+      const compliancePct = Number(((inRangeCount / totalReal) * 100).toFixed(1));
+
+      return {
+        chartData: points,
+        chartStats: {
+          latestValue: latest.valor,
+          unidad: formatUnit(latest.unidad),
+          avgValue: Number((sum / totalReal).toFixed(2)),
+          minValue: Number(minVal.toFixed(2)),
+          maxValue: Number(maxVal.toFixed(2)),
+          compliancePct,
+          anomaliesCount,
+          totalReal,
+        },
+        realChartPointsCount: totalReal,
+        chartSpanMs: spanMs,
+      };
+    }
+
     const points: ChartPoint[] = [];
 
     let sum = 0;
@@ -843,48 +1227,11 @@ export default function DashboardMonitor({
         hour12: false,
       });
 
-      const unitLabel = formatUnit(m.unidad);
-      let severity: ChartPointSeverity = 'optimo';
-      let deviationLabel = 'Dentro de rango';
-
-      if (referenceThresholds && referenceThresholds.umbralMin < referenceThresholds.umbralMax) {
-        const isCriticalReservoir =
-          m.tipo_variable === 'nivel_reservorio' && m.valor <= 5;
-        const belowMin = m.valor < referenceThresholds.umbralMin;
-        const aboveMax = m.valor > referenceThresholds.umbralMax;
-
-        if (!belowMin && !aboveMax && !isCriticalReservoir) {
-          severity = 'optimo';
-          deviationLabel = 'Dentro de rango';
-          inRangeCount += 1;
-        } else {
-          anomaliesCount += 1;
-          if (isCriticalReservoir) {
-            severity = 'critica';
-            deviationLabel = 'Nivel crítico (<= 5% cavitación)';
-          } else {
-            const threshold = belowMin
-              ? referenceThresholds.umbralMin
-              : referenceThresholds.umbralMax;
-            const diff = Math.abs(Number((m.valor - threshold).toFixed(2)));
-            const rangeSpan = Math.max(
-              Math.abs(referenceThresholds.umbralMax - referenceThresholds.umbralMin),
-              1,
-            );
-            const base = Math.abs(threshold) > 0 ? Math.abs(threshold) : rangeSpan;
-            const relDev = Math.abs(m.valor - threshold) / base;
-            severity = relDev > 0.2 ? 'critica' : 'advertencia';
-            deviationLabel = belowMin
-              ? `-${diff} ${unitLabel} bajo mín. ${referenceThresholds.umbralMin}`
-              : `+${diff} ${unitLabel} sobre máx. ${referenceThresholds.umbralMax}`;
-          }
-        }
-      } else if (m.alerta) {
-        severity = 'advertencia';
-        deviationLabel = 'Fuera de rango';
-        anomaliesCount += 1;
-      } else {
+      const evalResult = evaluateReadingSeverity(m, referenceThresholds);
+      if (evalResult.inRange) {
         inRangeCount += 1;
+      } else {
+        anomaliesCount += 1;
       }
 
       sum += m.valor;
@@ -903,8 +1250,8 @@ export default function DashboardMonitor({
         id_sensor: m.id_sensor,
         unidad: m.unidad,
         alerta: m.alerta,
-        severity,
-        deviationLabel,
+        severity: evalResult.severity,
+        deviationLabel: evalResult.deviationLabel,
       });
     }
 
@@ -937,7 +1284,13 @@ export default function DashboardMonitor({
       realChartPointsCount: totalReal,
       chartSpanMs: spanMs,
     };
-  }, [chartMediciones, instalaciones, referenceThresholds]);
+  }, [
+    chartMediciones,
+    instalaciones,
+    referenceThresholds,
+    isMultiSensorMode,
+    chartSensorSeries,
+  ]);
 
   function formatChartAxisTick(tsMs: number): string {
     if (!Number.isFinite(tsMs)) return '';
@@ -1428,14 +1781,19 @@ export default function DashboardMonitor({
             <h3 className="text-base font-semibold text-slate-900">
               Tendencia de Telemetría IoT
             </h3>
-            {referenceThresholds && (
+            {chartUnitBadge && (
               <span className="rounded-full bg-[#DCE7E1]/70 px-2.5 py-0.5 text-xs font-medium text-[#1D3B2C]">
-                {formatUnit(referenceThresholds.unidad)}
+                {formatUnit(chartUnitBadge)}
               </span>
             )}
             {activeChartSensorId && chartSensorsForVariable.length <= 1 && (
               <span className="rounded-full bg-[#F4F6F5] px-2.5 py-0.5 text-xs font-medium text-slate-700 tabular-nums">
                 {activeChartSensorId}
+              </span>
+            )}
+            {isMultiSensorMode && hasIndividualThresholds && (
+              <span className="rounded-full bg-[#F4F6F5] px-2.5 py-0.5 text-[11px] font-medium text-slate-500">
+                Umbrales individuales por sensor
               </span>
             )}
           </div>
@@ -1454,7 +1812,11 @@ export default function DashboardMonitor({
                     type="button"
                     role="tab"
                     aria-selected={active}
-                    onClick={() => setChartVariableTab(v)}
+                    onClick={() => {
+                      setChartVariableTab(v);
+                      setHiddenChartSensorIds([]);
+                      setHoveredChartSensorId(null);
+                    }}
                     className={`rounded-lg px-2.5 py-1 text-xs transition-colors ${
                       active
                         ? 'bg-[#00753A] font-semibold text-white shadow-xs'
@@ -1471,15 +1833,21 @@ export default function DashboardMonitor({
               <div className="w-52">
                 <CustomSelect
                   aria-label="Sensor del gráfico"
-                  value={activeChartSensorId ?? ''}
-                  onChange={setChartSensorId}
-                  options={chartSensorsForVariable.map((sen) => ({
-                    value: sen.id_sensor,
-                    code: sen.id_sensor,
-                    label:
-                      instalaciones.find((i) => i.id_sistema === sen.id_sistema)?.nombre ??
-                      sen.id_sistema,
-                  }))}
+                  value={activeChartSensorId ?? 'ALL'}
+                  onChange={(nextVal) => {
+                    setChartSensorId(nextVal);
+                    setHoveredChartSensorId(null);
+                  }}
+                  options={[
+                    { value: 'ALL', label: 'Todos los sensores' },
+                    ...chartSensorsForVariable.map((sen) => ({
+                      value: sen.id_sensor,
+                      code: sen.id_sensor,
+                      label:
+                        instalaciones.find((i) => i.id_sistema === sen.id_sistema)?.nombre ??
+                        sen.id_sistema,
+                    })),
+                  ]}
                 />
               </div>
             )}
@@ -1506,6 +1874,68 @@ export default function DashboardMonitor({
             </div>
           </div>
         </div>
+
+        {/* Leyenda interactiva en modo multi-sensor ('ALL') */}
+        {isMultiSensorMode && (
+          <div className="mb-3 flex flex-wrap items-center gap-1.5">
+            {chartSensorSeries.map((series) => {
+              const isHidden = hiddenChartSensorIds.includes(series.sensor.id_sensor);
+              const isHovered = hoveredChartSensorId === series.sensor.id_sensor;
+              const isOnlyVisible =
+                !isHidden && visibleChartSensorSeries.length <= 1;
+
+              return (
+                <button
+                  key={series.sensor.id_sensor}
+                  type="button"
+                  aria-pressed={!isHidden}
+                  onClick={() => {
+                    if (isOnlyVisible) return;
+                    setHiddenChartSensorIds((prev) =>
+                      prev.includes(series.sensor.id_sensor)
+                        ? prev.filter((id) => id !== series.sensor.id_sensor)
+                        : [...prev, series.sensor.id_sensor],
+                    );
+                    if (hoveredChartSensorId === series.sensor.id_sensor) {
+                      setHoveredChartSensorId(null);
+                    }
+                  }}
+                  onMouseEnter={() => {
+                    if (!isHidden) setHoveredChartSensorId(series.sensor.id_sensor);
+                  }}
+                  onMouseLeave={() => {
+                    setHoveredChartSensorId((prev) =>
+                      prev === series.sensor.id_sensor ? null : prev,
+                    );
+                  }}
+                  title={
+                    isOnlyVisible
+                      ? 'Al menos un sensor debe permanecer visible'
+                      : isHidden
+                        ? `Mostrar ${series.sensor.id_sensor}`
+                        : `Ocultar ${series.sensor.id_sensor}`
+                  }
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-all ${
+                    isHidden
+                      ? 'border-slate-200 bg-[#F4F6F5] text-slate-400 line-through opacity-60'
+                      : isHovered
+                        ? 'border-slate-300 bg-white text-slate-900 shadow-xs'
+                        : 'border-slate-200/80 bg-white text-slate-700 hover:border-slate-300'
+                  }`}
+                >
+                  <span
+                    className="h-2 w-2 shrink-0 rounded-full"
+                    style={{ backgroundColor: series.color }}
+                    aria-hidden="true"
+                  />
+                  <span className="tabular-nums">{series.sensor.id_sensor}</span>
+                  <span className="text-slate-400">·</span>
+                  <span className="max-w-[140px] truncate">{series.instalacionNombre}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
 
         {/* Controles personalizados de horas / días / rango de fechas del gráfico */}
         {chartTimePreset === 'custom' && (
@@ -1741,71 +2171,165 @@ export default function DashboardMonitor({
                   />
                 )}
                 <Tooltip content={<TelemetryTooltip />} />
-                <Area
-                  type="monotone"
-                  dataKey="valor"
-                  stroke="#00753A"
-                  strokeWidth={2.5}
-                  fill="url(#aquaplantsAreaGrad)"
-                  connectNulls={false}
-                  dot={(dotProps) => {
-                    const { cx, cy, payload, index } = dotProps as {
-                      cx?: number;
-                      cy?: number;
-                      payload?: ChartPoint;
-                      index?: number;
-                    };
-                    if (
-                      typeof cx !== 'number' ||
-                      typeof cy !== 'number' ||
-                      !payload ||
-                      payload.valor === null
-                    ) {
-                      return <g key={`empty-${index ?? 0}`} />;
-                    }
-                    if (payload.severity === 'critica') {
-                      return (
-                        <circle
-                          key={`dot-${index}`}
-                          cx={cx}
-                          cy={cy}
-                          r={4.5}
-                          fill="#DC2626"
-                          stroke="#FFFFFF"
-                          strokeWidth={1.5}
-                        />
-                      );
-                    }
-                    if (payload.severity === 'advertencia') {
-                      return (
-                        <circle
-                          key={`dot-${index}`}
-                          cx={cx}
-                          cy={cy}
-                          r={4}
-                          fill="#D97706"
-                          stroke="#FFFFFF"
-                          strokeWidth={1.5}
-                        />
-                      );
-                    }
-                    if (payload.isIsolated) {
-                      return (
-                        <circle
-                          key={`dot-${index}`}
-                          cx={cx}
-                          cy={cy}
-                          r={3.5}
-                          fill="#00753A"
-                          stroke="#FFFFFF"
-                          strokeWidth={1.5}
-                        />
-                      );
-                    }
-                    return <g key={`hidden-${index ?? 0}`} />;
-                  }}
-                  activeDot={{ r: 5, fill: '#00753A', stroke: '#FFFFFF', strokeWidth: 2 }}
-                />
+                {isMultiSensorMode ? (
+                  visibleChartSensorSeries.map((series) => {
+                    const isFocused = hoveredChartSensorId === series.sensor.id_sensor;
+                    const isDimmed =
+                      hoveredChartSensorId !== null &&
+                      hoveredChartSensorId !== series.sensor.id_sensor;
+                    const seriesOpacity = isDimmed ? 0.2 : 1;
+
+                    return (
+                      <Area
+                        key={series.sensor.id_sensor}
+                        type="monotone"
+                        dataKey={series.dataKey}
+                        name={series.sensor.id_sensor}
+                        stroke={series.color}
+                        strokeWidth={isFocused ? 2.5 : 2}
+                        strokeOpacity={seriesOpacity}
+                        fill="none"
+                        fillOpacity={0}
+                        connectNulls={true}
+                        isAnimationActive={false}
+                        dot={(dotProps) => {
+                          const { cx, cy, payload, index } = dotProps as {
+                            cx?: number;
+                            cy?: number;
+                            payload?: ChartPoint;
+                            index?: number;
+                          };
+                          const meta = payload?.sensorMeta?.[series.sensor.id_sensor];
+                          if (
+                            typeof cx !== 'number' ||
+                            typeof cy !== 'number' ||
+                            !meta
+                          ) {
+                            return <g key={`empty-${series.sensor.id_sensor}-${index ?? 0}`} />;
+                          }
+                          if (meta.severity === 'critica') {
+                            return (
+                              <circle
+                                key={`dot-${series.sensor.id_sensor}-${index}`}
+                                cx={cx}
+                                cy={cy}
+                                r={4.5}
+                                fill="#DC2626"
+                                fillOpacity={seriesOpacity}
+                                stroke="#FFFFFF"
+                                strokeOpacity={seriesOpacity}
+                                strokeWidth={1.5}
+                              />
+                            );
+                          }
+                          if (meta.severity === 'advertencia') {
+                            return (
+                              <circle
+                                key={`dot-${series.sensor.id_sensor}-${index}`}
+                                cx={cx}
+                                cy={cy}
+                                r={4}
+                                fill="#D97706"
+                                fillOpacity={seriesOpacity}
+                                stroke="#FFFFFF"
+                                strokeOpacity={seriesOpacity}
+                                strokeWidth={1.5}
+                              />
+                            );
+                          }
+                          if (meta.isIsolated) {
+                            return (
+                              <circle
+                                key={`dot-${series.sensor.id_sensor}-${index}`}
+                                cx={cx}
+                                cy={cy}
+                                r={3.5}
+                                fill={series.color}
+                                fillOpacity={seriesOpacity}
+                                stroke="#FFFFFF"
+                                strokeOpacity={seriesOpacity}
+                                strokeWidth={1.5}
+                              />
+                            );
+                          }
+                          return <g key={`hidden-${series.sensor.id_sensor}-${index ?? 0}`} />;
+                        }}
+                        activeDot={{
+                          r: 5,
+                          fill: series.color,
+                          stroke: '#FFFFFF',
+                          strokeWidth: 2,
+                        }}
+                      />
+                    );
+                  })
+                ) : (
+                  <Area
+                    type="monotone"
+                    dataKey="valor"
+                    stroke="#00753A"
+                    strokeWidth={2.5}
+                    fill="url(#aquaplantsAreaGrad)"
+                    connectNulls={false}
+                    dot={(dotProps) => {
+                      const { cx, cy, payload, index } = dotProps as {
+                        cx?: number;
+                        cy?: number;
+                        payload?: ChartPoint;
+                        index?: number;
+                      };
+                      if (
+                        typeof cx !== 'number' ||
+                        typeof cy !== 'number' ||
+                        !payload ||
+                        payload.valor === null
+                      ) {
+                        return <g key={`empty-${index ?? 0}`} />;
+                      }
+                      if (payload.severity === 'critica') {
+                        return (
+                          <circle
+                            key={`dot-${index}`}
+                            cx={cx}
+                            cy={cy}
+                            r={4.5}
+                            fill="#DC2626"
+                            stroke="#FFFFFF"
+                            strokeWidth={1.5}
+                          />
+                        );
+                      }
+                      if (payload.severity === 'advertencia') {
+                        return (
+                          <circle
+                            key={`dot-${index}`}
+                            cx={cx}
+                            cy={cy}
+                            r={4}
+                            fill="#D97706"
+                            stroke="#FFFFFF"
+                            strokeWidth={1.5}
+                          />
+                        );
+                      }
+                      if (payload.isIsolated) {
+                        return (
+                          <circle
+                            key={`dot-${index}`}
+                            cx={cx}
+                            cy={cy}
+                            r={3.5}
+                            fill="#00753A"
+                            stroke="#FFFFFF"
+                            strokeWidth={1.5}
+                          />
+                        );
+                      }
+                      return <g key={`hidden-${index ?? 0}`} />;
+                    }}
+                    activeDot={{ r: 5, fill: '#00753A', stroke: '#FFFFFF', strokeWidth: 2 }}
+                  />
+                )}
                 {realChartPointsCount > 20 && (
                   <Brush
                     dataKey="timestampMs"
