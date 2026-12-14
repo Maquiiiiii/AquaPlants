@@ -1775,34 +1775,183 @@ export default function DashboardMonitor({
         ref={telemetryRef}
         className="rounded-3xl bg-white p-5 shadow-[0_2px_12px_rgba(15,23,42,0.03)]"
       >
-        <div className="mb-4 flex flex-col justify-between gap-3 xl:flex-row xl:items-center">
-          <div className="flex flex-wrap items-center gap-2">
-            <Activity className="h-4 w-4 text-[#00753A]" strokeWidth={1.75} />
-            <h3 className="text-base font-semibold text-slate-900">
-              Tendencia de Telemetría IoT
-            </h3>
-            {chartUnitBadge && (
-              <span className="rounded-full bg-[#DCE7E1]/70 px-2.5 py-0.5 text-xs font-medium text-[#1D3B2C]">
-                {formatUnit(chartUnitBadge)}
-              </span>
-            )}
-            {activeChartSensorId && chartSensorsForVariable.length <= 1 && (
-              <span className="rounded-full bg-[#F4F6F5] px-2.5 py-0.5 text-xs font-medium text-slate-700 tabular-nums">
-                {activeChartSensorId}
-              </span>
-            )}
-            {isMultiSensorMode && hasIndividualThresholds && (
-              <span className="rounded-full bg-[#F4F6F5] px-2.5 py-0.5 text-[11px] font-medium text-slate-500">
-                Umbrales individuales por sensor
-              </span>
-            )}
+        <div className="mb-4 flex flex-col gap-3">
+          {/* Fila 1: Título + unidad a la izquierda; Selector de sensor (o badge h-10) + ventana temporal a la derecha */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <Activity className="h-4 w-4 shrink-0 text-[#00753A]" strokeWidth={1.75} />
+              <h3 className="text-base font-semibold text-slate-900">
+                Tendencia de Telemetría IoT
+              </h3>
+              {chartUnitBadge && (
+                <span className="rounded-full bg-[#DCE7E1]/70 px-2.5 py-0.5 text-xs font-medium text-[#1D3B2C]">
+                  {formatUnit(chartUnitBadge)}
+                </span>
+              )}
+              {isMultiSensorMode && hasIndividualThresholds && (
+                <span className="rounded-full bg-[#F4F6F5] px-2.5 py-0.5 text-[11px] font-medium text-slate-500">
+                  Umbrales individuales por sensor
+                </span>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {chartSensorsForVariable.length > 1 ? (
+                <div className="min-w-[220px]">
+                  <CustomSelect
+                    aria-label="Sensor del gráfico"
+                    value={activeChartSensorId ?? 'ALL'}
+                    onChange={(nextVal) => {
+                      setChartSensorId(nextVal);
+                      setHoveredChartSensorId(null);
+                    }}
+                    options={[
+                      { value: 'ALL', label: 'Todos los sensores' },
+                      ...chartSensorsForVariable.map((sen) => ({
+                        value: sen.id_sensor,
+                        code: sen.id_sensor,
+                        label:
+                          instalaciones.find((i) => i.id_sistema === sen.id_sistema)?.nombre ??
+                          sen.id_sistema,
+                      })),
+                    ]}
+                  />
+                </div>
+              ) : (
+                activeChartSensorId && (
+                  <span className="inline-flex h-10 items-center rounded-xl bg-[#F4F6F5] px-3 text-xs font-semibold text-slate-700 tabular-nums">
+                    {activeChartSensorId}
+                  </span>
+                )
+              )}
+
+              <div className="min-w-[160px]">
+                <CustomSelect
+                  aria-label="Ventana temporal del gráfico"
+                  value={chartTimePreset}
+                  onChange={(val) => setChartTimePreset(val as ChartTimePreset)}
+                  options={[
+                    { value: 'global', label: 'Filtro global' },
+                    { value: '1h', label: 'Última 1 hora' },
+                    { value: '3h', label: 'Últimas 3 horas' },
+                    { value: '6h', label: 'Últimas 6 horas' },
+                    { value: '12h', label: 'Últimas 12 horas' },
+                    { value: '1d', label: '1 día (24h)' },
+                    { value: '3d', label: '3 días' },
+                    { value: '7d', label: '7 días' },
+                    { value: '14d', label: '14 días' },
+                    { value: '30d', label: '30 días' },
+                    { value: 'custom', label: 'Personalizado' },
+                  ]}
+                />
+              </div>
+            </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
+          {/* Controles compactos de ventana personalizada debajo de la Fila 1 */}
+          {chartTimePreset === 'custom' && (
+            <div className="flex flex-wrap items-center gap-3 rounded-2xl bg-[#F4F6F5] px-4 py-2.5">
+              <div className="inline-flex rounded-xl bg-white p-1 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setChartCustomMode('hours')}
+                  className={`rounded-lg px-3 py-1 font-medium transition-colors ${
+                    chartCustomMode === 'hours'
+                      ? 'bg-[#E2EFE6] font-semibold text-[#1B432C]'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Horas
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setChartCustomMode('days')}
+                  className={`rounded-lg px-3 py-1 font-medium transition-colors ${
+                    chartCustomMode === 'days'
+                      ? 'bg-[#E2EFE6] font-semibold text-[#1B432C]'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Días
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setChartCustomMode('dates')}
+                  className={`rounded-lg px-3 py-1 font-medium transition-colors ${
+                    chartCustomMode === 'dates'
+                      ? 'bg-[#E2EFE6] font-semibold text-[#1B432C]'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Rango de fechas
+                </button>
+              </div>
+
+              {chartCustomMode === 'hours' ? (
+                <div className="flex items-center gap-2">
+                  <label htmlFor="chart-custom-hours" className="text-xs font-semibold text-slate-700">
+                    Últimas horas (1–72):
+                  </label>
+                  <input
+                    id="chart-custom-hours"
+                    type="number"
+                    min={1}
+                    max={72}
+                    step={1}
+                    value={chartCustomHours}
+                    onChange={(e) => setChartCustomHours(e.target.value)}
+                    className="w-24 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-900 tabular-nums focus:border-[#00753A] focus:outline-none"
+                  />
+                </div>
+              ) : chartCustomMode === 'days' ? (
+                <div className="flex items-center gap-2">
+                  <label htmlFor="chart-custom-days" className="text-xs font-semibold text-slate-700">
+                    Últimos días (1–90):
+                  </label>
+                  <input
+                    id="chart-custom-days"
+                    type="number"
+                    min={1}
+                    max={90}
+                    step={1}
+                    value={chartCustomDays}
+                    onChange={(e) => setChartCustomDays(e.target.value)}
+                    className="w-24 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-900 tabular-nums focus:border-[#00753A] focus:outline-none"
+                  />
+                </div>
+              ) : (
+                <div className="flex flex-wrap items-center gap-2">
+                  <label htmlFor="chart-custom-start" className="text-xs font-semibold text-slate-700">
+                    Desde
+                  </label>
+                  <input
+                    id="chart-custom-start"
+                    type="date"
+                    value={chartCustomStart}
+                    onChange={(e) => setChartCustomStart(e.target.value)}
+                    className="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-[#00753A] focus:outline-none"
+                  />
+                  <label htmlFor="chart-custom-end" className="text-xs font-semibold text-slate-700">
+                    Hasta
+                  </label>
+                  <input
+                    id="chart-custom-end"
+                    type="date"
+                    value={chartCustomEnd}
+                    onChange={(e) => setChartCustomEnd(e.target.value)}
+                    className="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-[#00753A] focus:outline-none"
+                  />
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Fila 2: Pestañas dedicadas exclusivamente a las 7 variables */}
+          <div className="w-full overflow-x-auto">
             <div
               role="tablist"
               aria-label="Variable del gráfico"
-              className="inline-flex flex-wrap gap-1 rounded-xl bg-slate-100/80 p-1"
+              className="inline-flex min-w-max gap-1 rounded-xl bg-slate-100/80 p-1"
             >
               {TIPOS_VARIABLE.map((v) => {
                 const active = effectiveChartVariable === v;
@@ -1817,7 +1966,7 @@ export default function DashboardMonitor({
                       setHiddenChartSensorIds([]);
                       setHoveredChartSensorId(null);
                     }}
-                    className={`rounded-lg px-2.5 py-1 text-xs transition-colors ${
+                    className={`rounded-lg px-2.5 py-1 text-xs whitespace-nowrap transition-colors ${
                       active
                         ? 'bg-[#00753A] font-semibold text-white shadow-xs'
                         : 'font-medium text-slate-600 hover:text-slate-900'
@@ -1827,50 +1976,6 @@ export default function DashboardMonitor({
                   </button>
                 );
               })}
-            </div>
-
-            {chartSensorsForVariable.length > 1 && (
-              <div className="w-52">
-                <CustomSelect
-                  aria-label="Sensor del gráfico"
-                  value={activeChartSensorId ?? 'ALL'}
-                  onChange={(nextVal) => {
-                    setChartSensorId(nextVal);
-                    setHoveredChartSensorId(null);
-                  }}
-                  options={[
-                    { value: 'ALL', label: 'Todos los sensores' },
-                    ...chartSensorsForVariable.map((sen) => ({
-                      value: sen.id_sensor,
-                      code: sen.id_sensor,
-                      label:
-                        instalaciones.find((i) => i.id_sistema === sen.id_sistema)?.nombre ??
-                        sen.id_sistema,
-                    })),
-                  ]}
-                />
-              </div>
-            )}
-
-            <div className="w-48">
-              <CustomSelect
-                aria-label="Ventana temporal del gráfico"
-                value={chartTimePreset}
-                onChange={(val) => setChartTimePreset(val as ChartTimePreset)}
-                options={[
-                  { value: 'global', label: 'Filtro global' },
-                  { value: '1h', label: 'Última 1 hora' },
-                  { value: '3h', label: 'Últimas 3 horas' },
-                  { value: '6h', label: 'Últimas 6 horas' },
-                  { value: '12h', label: 'Últimas 12 horas' },
-                  { value: '1d', label: '1 día (24h)' },
-                  { value: '3d', label: '3 días' },
-                  { value: '7d', label: '7 días' },
-                  { value: '14d', label: '14 días' },
-                  { value: '30d', label: '30 días' },
-                  { value: 'custom', label: 'Personalizado' },
-                ]}
-              />
             </div>
           </div>
         </div>
@@ -1934,104 +2039,6 @@ export default function DashboardMonitor({
                 </button>
               );
             })}
-          </div>
-        )}
-
-        {/* Controles personalizados de horas / días / rango de fechas del gráfico */}
-        {chartTimePreset === 'custom' && (
-          <div className="mb-4 flex flex-wrap items-center gap-3 rounded-2xl bg-[#F4F6F5] px-4 py-3">
-            <div className="inline-flex rounded-xl bg-white p-1 text-xs">
-              <button
-                type="button"
-                onClick={() => setChartCustomMode('hours')}
-                className={`rounded-lg px-3 py-1 font-medium transition-colors ${
-                  chartCustomMode === 'hours'
-                    ? 'bg-[#E2EFE6] font-semibold text-[#1B432C]'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                Horas
-              </button>
-              <button
-                type="button"
-                onClick={() => setChartCustomMode('days')}
-                className={`rounded-lg px-3 py-1 font-medium transition-colors ${
-                  chartCustomMode === 'days'
-                    ? 'bg-[#E2EFE6] font-semibold text-[#1B432C]'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                Días
-              </button>
-              <button
-                type="button"
-                onClick={() => setChartCustomMode('dates')}
-                className={`rounded-lg px-3 py-1 font-medium transition-colors ${
-                  chartCustomMode === 'dates'
-                    ? 'bg-[#E2EFE6] font-semibold text-[#1B432C]'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                Rango de fechas
-              </button>
-            </div>
-
-            {chartCustomMode === 'hours' ? (
-              <div className="flex items-center gap-2">
-                <label htmlFor="chart-custom-hours" className="text-xs font-semibold text-slate-700">
-                  Últimas horas (1–72):
-                </label>
-                <input
-                  id="chart-custom-hours"
-                  type="number"
-                  min={1}
-                  max={72}
-                  step={1}
-                  value={chartCustomHours}
-                  onChange={(e) => setChartCustomHours(e.target.value)}
-                  className="w-24 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-900 tabular-nums focus:border-[#00753A] focus:outline-none"
-                />
-              </div>
-            ) : chartCustomMode === 'days' ? (
-              <div className="flex items-center gap-2">
-                <label htmlFor="chart-custom-days" className="text-xs font-semibold text-slate-700">
-                  Últimos días (1–90):
-                </label>
-                <input
-                  id="chart-custom-days"
-                  type="number"
-                  min={1}
-                  max={90}
-                  step={1}
-                  value={chartCustomDays}
-                  onChange={(e) => setChartCustomDays(e.target.value)}
-                  className="w-24 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-900 tabular-nums focus:border-[#00753A] focus:outline-none"
-                />
-              </div>
-            ) : (
-              <div className="flex flex-wrap items-center gap-2">
-                <label htmlFor="chart-custom-start" className="text-xs font-semibold text-slate-700">
-                  Desde
-                </label>
-                <input
-                  id="chart-custom-start"
-                  type="date"
-                  value={chartCustomStart}
-                  onChange={(e) => setChartCustomStart(e.target.value)}
-                  className="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-[#00753A] focus:outline-none"
-                />
-                <label htmlFor="chart-custom-end" className="text-xs font-semibold text-slate-700">
-                  Hasta
-                </label>
-                <input
-                  id="chart-custom-end"
-                  type="date"
-                  value={chartCustomEnd}
-                  onChange={(e) => setChartCustomEnd(e.target.value)}
-                  className="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-[#00753A] focus:outline-none"
-                />
-              </div>
-            )}
           </div>
         )}
 
