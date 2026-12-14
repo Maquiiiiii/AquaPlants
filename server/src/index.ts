@@ -25,6 +25,7 @@ import {
   verifyTelemetryBatch,
   type IngestMeasurementInput,
 } from './telemetryService.js';
+import { assignUserRoleByAdmin } from './adminRoleService.js';
 
 dotenv.config();
 
@@ -49,7 +50,7 @@ app.use(helmet());
 app.use(
   cors({
     origin: ALLOWED_ORIGINS.length === 1 ? ALLOWED_ORIGINS[0] : ALLOWED_ORIGINS,
-    methods: ['GET', 'POST', 'OPTIONS'],
+    methods: ['GET', 'POST', 'PATCH', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization'],
   }),
 );
@@ -332,6 +333,27 @@ app.post(
       const message =
         error instanceof Error ? error.message : 'Error al verificar firmas HMAC-SHA-256.';
       res.status(500).json({ error: message });
+    }
+  },
+);
+
+/**
+ * Asigna o modifica el rol de un usuario existente (exclusivo Administrador).
+ */
+app.patch(
+  '/api/admin/users/:uid/role',
+  requireRole(['Administrador']),
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const targetUid = typeof req.params.uid === 'string' ? req.params.uid : '';
+      const body = req.body as { rol?: unknown };
+      const result = await assignUserRoleByAdmin(req.authUser!, targetUid, body?.rol);
+      res.json(result);
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Error al actualizar el rol del usuario.';
+      const status = message.includes('no existe') ? 404 : 400;
+      res.status(status).json({ error: message });
     }
   },
 );
