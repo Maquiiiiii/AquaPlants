@@ -7,22 +7,17 @@ import {
 } from 'react';
 import {
   ArrowRight,
-  Check,
-  ChevronDown,
-  ClipboardCheck,
   Clover,
   Eye,
   EyeOff,
   Flower2,
   Leaf,
   Loader2,
-  ShieldCheck,
   Sprout,
   TreePine,
   Trees,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { USER_ROLES, type UserRole } from '../types/auth';
 
 type AuthView = 'login' | 'register';
 
@@ -81,12 +76,6 @@ const BOTANICAL_ITEMS: BotanicalItem[] = Array.from({ length: 20 }, (_, i) => {
     iconIndex: i % BOTANICAL_ICONS.length,
   };
 });
-
-const ROLE_ICON_MAP: Record<UserRole, typeof Sprout> = {
-  'Encargado de cultivo': Sprout,
-  Supervisor: ClipboardCheck,
-  Administrador: ShieldCheck,
-};
 
 function getPasswordStrength(password: string): {
   level: 0 | 1 | 2 | 3 | 4;
@@ -165,12 +154,7 @@ export default function AuthScreen() {
   const [regConfirmPassword, setRegConfirmPassword] = useState('');
   const [showRegPassword, setShowRegPassword] = useState(false);
   const [showRegConfirmPassword, setShowRegConfirmPassword] = useState(false);
-  const [regRol, setRegRol] = useState<UserRole>('Encargado de cultivo');
   const [regSubmitting, setRegSubmitting] = useState(false);
-
-  // Dropdown custom de rol
-  const [roleDropdownOpen, setRoleDropdownOpen] = useState(false);
-  const roleDropdownRef = useRef<HTMLDivElement | null>(null);
 
   // Errores por campo y disparo de animación shake
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
@@ -193,33 +177,6 @@ export default function AuthScreen() {
       rot: item.baseRotate,
     }))
   );
-
-  // Cierre del dropdown custom al hacer clic fuera o presionar Escape
-  useEffect(() => {
-    if (!roleDropdownOpen) return;
-
-    const handleMouseDown = (event: MouseEvent) => {
-      if (
-        roleDropdownRef.current &&
-        !roleDropdownRef.current.contains(event.target as Node)
-      ) {
-        setRoleDropdownOpen(false);
-      }
-    };
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setRoleDropdownOpen(false);
-      }
-    };
-
-    document.addEventListener('mousedown', handleMouseDown);
-    document.addEventListener('keydown', handleKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', handleMouseDown);
-      document.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [roleDropdownOpen]);
 
   // Marcar campos en rojo con temblor ante error de Firebase Authentication
   useEffect(() => {
@@ -343,7 +300,6 @@ export default function AuthScreen() {
     clearAuthError();
     setUiMessage(null);
     setFieldErrors({});
-    setRoleDropdownOpen(false);
     setView(nextView);
   };
 
@@ -397,7 +353,7 @@ export default function AuthScreen() {
     setFieldErrors({});
     setRegSubmitting(true);
     try {
-      await register(regNombre.trim(), regEmail.trim(), regPassword, regRol);
+      await register(regNombre.trim(), regEmail.trim(), regPassword);
       setUiMessage('Cuenta creada correctamente. Sesión iniciada.');
       setRegNombre('');
       setRegEmail('');
@@ -416,7 +372,6 @@ export default function AuthScreen() {
     }`;
 
   const passwordStrength = getPasswordStrength(regPassword);
-  const SelectedRoleIcon = ROLE_ICON_MAP[regRol];
 
   return (
     <main className="m-0 grid h-screen w-screen grid-cols-1 overflow-hidden rounded-none bg-white p-0 text-slate-900 lg:grid-cols-2">
@@ -985,76 +940,19 @@ export default function AuthScreen() {
                   </div>
                 </div>
 
-                {/* Dropdown custom accesible para Perfil de usuario */}
+                {/* Aviso de rol asignado por defecto (principio de mínimo privilegio) */}
                 <div
-                  ref={roleDropdownRef}
-                  className="auth-stagger-rise relative z-50"
+                  className="auth-stagger-rise rounded-xl border border-emerald-200/80 bg-emerald-50/70 px-4 py-3 text-xs text-slate-700"
                   style={{ animationDelay: '180ms' }}
                 >
-                  <label
-                    id="reg-rol-label"
-                    className="mb-2 block text-xs font-semibold text-slate-700"
-                  >
-                    Perfil de usuario
-                  </label>
-                  <button
-                    type="button"
-                    role="combobox"
-                    aria-labelledby="reg-rol-label"
-                    aria-expanded={roleDropdownOpen}
-                    aria-haspopup="listbox"
-                    onClick={() => setRoleDropdownOpen((prev) => !prev)}
-                    className={`flex w-full items-center justify-between rounded-xl border bg-white px-4 py-3.5 text-left text-sm text-slate-900 transition-all duration-200 focus:outline-none ${
-                      roleDropdownOpen
-                        ? 'border-[#00753A] ring-4 ring-[#00753A]/12'
-                        : 'border-slate-200 hover:border-slate-300 focus:border-[#00753A] focus:ring-4 focus:ring-[#00753A]/12'
-                    }`}
-                  >
-                    <span className="flex items-center gap-2.5">
-                      <SelectedRoleIcon className="h-4 w-4 text-[#00753A]" />
-                      <span>{regRol}</span>
-                    </span>
-                    <ChevronDown
-                      className={`h-4 w-4 text-slate-400 transition-transform duration-200 ${
-                        roleDropdownOpen ? 'rotate-180' : ''
-                      }`}
-                    />
-                  </button>
-
-                  {roleDropdownOpen && (
-                    <ul
-                      role="listbox"
-                      aria-labelledby="reg-rol-label"
-                      className="auth-stagger-rise absolute bottom-full left-0 right-0 z-50 mb-2 origin-bottom rounded-2xl border border-slate-100 bg-white p-1.5 shadow-[0_14px_34px_-8px_rgba(15,23,42,0.14)]"
-                    >
-                      {USER_ROLES.map((role) => {
-                        const RoleIcon = ROLE_ICON_MAP[role];
-                        const isSelected = role === regRol;
-                        return (
-                          <li key={role} role="option" aria-selected={isSelected}>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setRegRol(role);
-                                setRoleDropdownOpen(false);
-                              }}
-                              className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-sm transition-colors ${
-                                isSelected
-                                  ? 'bg-[#00753A]/10 font-medium text-[#00753A]'
-                                  : 'text-slate-700 hover:bg-slate-50'
-                              }`}
-                            >
-                              <RoleIcon className="h-4 w-4 shrink-0" />
-                              <span>{role}</span>
-                              {isSelected && (
-                                <Check className="ml-auto h-4 w-4 text-[#00753A]" />
-                              )}
-                            </button>
-                          </li>
-                        );
-                      })}
-                    </ul>
-                  )}
+                  <p className="flex items-center gap-2 font-semibold text-[#00753A]">
+                    <Sprout className="h-4 w-4 shrink-0" />
+                    Rol inicial: Encargado de cultivo
+                  </p>
+                  <p className="mt-1 text-slate-600">
+                    Por seguridad, las cuentas nuevas inician con privilegios operativos básicos. La
+                    asignación de roles superiores requiere autorización de un Administrador.
+                  </p>
                 </div>
 
                 <div

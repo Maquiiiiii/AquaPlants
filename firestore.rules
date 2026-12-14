@@ -278,25 +278,28 @@ service cloud.firestore {
     // Collection Rules
     // ===============================================================
 
-    // Colección de perfiles de usuario (RBAC)
+    // Colección de perfiles de usuario (RBAC: menor privilegio en auto-registro)
     match /usuarios/{userId} {
       allow read: if isAuthenticated() && (request.auth.uid == userId || isAdmin());
 
       allow create: if isAuthenticated()
         && request.auth.uid == userId
-        && request.resource.data.keys().hasAll(['uid', 'nombre', 'email', 'rol', 'fecha_creacion'])
+        && hasRequiredFields(['uid', 'nombre', 'email', 'rol', 'fecha_creacion'])
+        && hasOnlyAllowedFields(['uid', 'nombre', 'email', 'rol', 'fecha_creacion'])
         && request.resource.data.uid == request.auth.uid
-        && request.resource.data.nombre is string
-        && request.resource.data.nombre.size() > 0
-        && request.resource.data.email is string
-        && isValidRole(request.resource.data.rol)
-        && request.resource.data.fecha_creacion is string;
+        && isValidNonEmptyString(request.resource.data.nombre, 2, 120)
+        && isValidNonEmptyString(request.resource.data.email, 3, 254)
+        && (!('email' in request.auth.token) || request.resource.data.email == request.auth.token.email)
+        && request.resource.data.rol == 'Encargado de cultivo'
+        && isValidNonEmptyString(request.resource.data.fecha_creacion, 1, 64);
 
-      // Solo Administrador puede modificar roles; un usuario propio no puede auto-escalar privilegios
-      allow update: if isAdmin()
-        || (isAuthenticated()
-          && request.auth.uid == userId
-          && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['rol', 'uid']));
+      // Solo Administrador puede modificar roles; un usuario propio no puede auto-escalar privilegios ni inyectar campos
+      allow update: if hasOnlyAllowedFields(['uid', 'nombre', 'email', 'rol', 'fecha_creacion'])
+        && isValidRole(request.resource.data.rol)
+        && (isAdmin()
+          || (isAuthenticated()
+            && request.auth.uid == userId
+            && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['rol', 'uid'])));
 
       allow delete: if isAdmin();
     }

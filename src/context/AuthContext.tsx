@@ -73,7 +73,6 @@ interface AuthContextValue {
     nombre: string,
     email: string,
     password: string,
-    rol: UserRole,
   ) => Promise<void>;
   logout: () => Promise<void>;
   clearAuthError: () => void;
@@ -279,7 +278,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const register = useCallback(
-    async (rawNombre: string, rawEmail: string, password: string, rol: UserRole) => {
+    async (rawNombre: string, rawEmail: string, password: string) => {
       setAuthError(null);
       if (!auth || !db) {
         const msg = firebaseInitError ?? 'Firebase no está configurado.';
@@ -294,11 +293,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         throw new Error(msg);
       }
 
-      if (!isValidRole(rol)) {
-        const msg = 'Rol de usuario inválido.';
-        setAuthError(msg);
-        throw new Error(msg);
-      }
+      // Principio de mínimo privilegio: todo auto-registro inicia como Encargado de cultivo
+      const defaultRole: UserRole = 'Encargado de cultivo';
 
       let cleanEmail: string;
       try {
@@ -318,7 +314,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           uid,
           nombre: cleanNombre,
           email: cleanEmail,
-          rol,
+          rol: defaultRole,
           fecha_creacion: new Date().toISOString(),
         };
 
@@ -328,9 +324,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         await logAuditEvent({
           uid,
           email: cleanEmail,
-          rol,
+          rol: defaultRole,
           accion: 'REGISTRO_USUARIO',
-          detalle: `Usuario registrado con rol ${rol}`,
+          detalle: `Usuario registrado con rol base ${defaultRole}`,
         });
       } catch (error) {
         const msg = mapFirebaseError(error);
