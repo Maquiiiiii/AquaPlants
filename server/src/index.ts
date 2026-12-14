@@ -19,6 +19,20 @@ import {
   loadKeyRingFromEnv,
 } from './cryptoEngine.js';
 import {
+  ConflictError,
+  NotFoundError,
+  ValidationError,
+  createCultivoTx,
+  createInstalacionTx,
+  createSensorTx,
+  deleteCultivoTx,
+  deleteInstalacionTx,
+  deleteSensorTx,
+  updateCultivoTx,
+  updateInstalacionTx,
+  updateSensorTx,
+} from './crudBackendService.js';
+import {
   DeviceConflictError,
   DeviceScopeError,
   createAuthenticateIotDeviceMiddleware,
@@ -78,7 +92,7 @@ app.use(helmet());
 app.use(
   cors({
     origin: ALLOWED_ORIGINS.length === 1 ? ALLOWED_ORIGINS[0] : ALLOWED_ORIGINS,
-    methods: ['GET', 'POST', 'PATCH', 'OPTIONS'],
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization', 'X-Device-Id', 'X-Device-Key'],
   }),
 );
@@ -566,6 +580,152 @@ app.patch(
         error instanceof Error ? error.message : 'Error al revocar dispositivo IoT.';
       const status = message.includes('no existe') ? 404 : 400;
       res.status(status).json({ error: message });
+    }
+  },
+);
+
+function mapCrudErrorStatus(error: unknown): number {
+  if (error instanceof ConflictError) return 409;
+  if (error instanceof NotFoundError) return 404;
+  if (error instanceof ValidationError) return 400;
+  return 500;
+}
+
+// CRUD Transaccional de Instalaciones, Cultivos y Sensores (exclusivo Administrador)
+app.post(
+  '/api/crud/instalaciones',
+  requireRole(['Administrador']),
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const result = await createInstalacionTx(req.authUser!, req.body ?? {}, keyRing, auditHmacSecret);
+      res.status(201).json(result);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Error creando instalación.';
+      res.status(mapCrudErrorStatus(error)).json({ error: message });
+    }
+  },
+);
+
+app.put(
+  '/api/crud/instalaciones/:docId',
+  requireRole(['Administrador']),
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const docId = typeof req.params.docId === 'string' ? req.params.docId : '';
+      const result = await updateInstalacionTx(
+        req.authUser!,
+        docId,
+        req.body ?? {},
+        keyRing,
+        auditHmacSecret,
+      );
+      res.json(result);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Error actualizando instalación.';
+      res.status(mapCrudErrorStatus(error)).json({ error: message });
+    }
+  },
+);
+
+app.delete(
+  '/api/crud/instalaciones/:docId',
+  requireRole(['Administrador']),
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const docId = typeof req.params.docId === 'string' ? req.params.docId : '';
+      const result = await deleteInstalacionTx(req.authUser!, docId, auditHmacSecret);
+      res.json(result);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Error eliminando instalación.';
+      res.status(mapCrudErrorStatus(error)).json({ error: message });
+    }
+  },
+);
+
+app.post(
+  '/api/crud/cultivos',
+  requireRole(['Administrador']),
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const result = await createCultivoTx(req.authUser!, req.body ?? {}, auditHmacSecret);
+      res.status(201).json(result);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Error creando cultivo.';
+      res.status(mapCrudErrorStatus(error)).json({ error: message });
+    }
+  },
+);
+
+app.put(
+  '/api/crud/cultivos/:docId',
+  requireRole(['Administrador']),
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const docId = typeof req.params.docId === 'string' ? req.params.docId : '';
+      const result = await updateCultivoTx(req.authUser!, docId, req.body ?? {}, auditHmacSecret);
+      res.json(result);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Error actualizando cultivo.';
+      res.status(mapCrudErrorStatus(error)).json({ error: message });
+    }
+  },
+);
+
+app.delete(
+  '/api/crud/cultivos/:docId',
+  requireRole(['Administrador']),
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const docId = typeof req.params.docId === 'string' ? req.params.docId : '';
+      const result = await deleteCultivoTx(req.authUser!, docId, auditHmacSecret);
+      res.json(result);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Error eliminando cultivo.';
+      res.status(mapCrudErrorStatus(error)).json({ error: message });
+    }
+  },
+);
+
+app.post(
+  '/api/crud/sensores',
+  requireRole(['Administrador']),
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const result = await createSensorTx(req.authUser!, req.body ?? {}, auditHmacSecret);
+      res.status(201).json(result);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Error creando sensor.';
+      res.status(mapCrudErrorStatus(error)).json({ error: message });
+    }
+  },
+);
+
+app.put(
+  '/api/crud/sensores/:docId',
+  requireRole(['Administrador']),
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const docId = typeof req.params.docId === 'string' ? req.params.docId : '';
+      const result = await updateSensorTx(req.authUser!, docId, req.body ?? {}, auditHmacSecret);
+      res.json(result);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Error actualizando sensor.';
+      res.status(mapCrudErrorStatus(error)).json({ error: message });
+    }
+  },
+);
+
+app.delete(
+  '/api/crud/sensores/:docId',
+  requireRole(['Administrador']),
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const docId = typeof req.params.docId === 'string' ? req.params.docId : '';
+      const result = await deleteSensorTx(req.authUser!, docId, auditHmacSecret);
+      res.json(result);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Error eliminando sensor.';
+      res.status(mapCrudErrorStatus(error)).json({ error: message });
     }
   },
 );
