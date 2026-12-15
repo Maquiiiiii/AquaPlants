@@ -760,7 +760,7 @@ export default function DashboardMonitor({
     );
     const unsubCult = subscribeCultivos(setCultivos, setStreamError, profile);
     const unsubSen = subscribeSensores(setSensores, setStreamError, profile);
-    const unsubMed = subscribeMediciones(500, setMediciones, setStreamError, profile);
+    const unsubMed = subscribeMediciones(300, setMediciones, setStreamError, profile);
     const unsubAle = subscribeAlertas(200, setAlertas, setStreamError, profile);
 
     return () => {

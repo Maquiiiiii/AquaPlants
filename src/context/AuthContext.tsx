@@ -227,14 +227,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return;
       }
 
+      const cached = readCachedProfile();
+      const hasMatchingCache = cached?.uid === firebaseUser.uid;
+
       if (firebaseUser.uid !== previousUidRef.current) {
         previousUidRef.current = firebaseUser.uid;
-        setLoading(true);
-        setProfileLoading(true);
-        setProfile(null);
-        writeCachedProfile(null);
+        if (hasMatchingCache && cached) {
+          setProfile(cached);
+          setProfileLoading(false);
+          setLoading(false);
+        } else {
+          setLoading(true);
+          setProfileLoading(true);
+          setProfile(null);
+          writeCachedProfile(null);
+        }
       } else {
-        setProfileLoading(true);
+        setProfileLoading(!hasMatchingCache);
       }
 
       setUser(firebaseUser);
@@ -245,7 +254,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         writeCachedProfile(fetchedProfile);
       } catch (error) {
         if (currentRequest !== authRequestRef.current) return;
-        setAuthError(mapFirebaseError(error));
+        if (!hasMatchingCache) {
+          setAuthError(mapFirebaseError(error));
+        }
       } finally {
         if (currentRequest === authRequestRef.current) {
           setProfileLoading(false);

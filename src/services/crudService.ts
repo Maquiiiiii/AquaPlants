@@ -43,6 +43,7 @@ export interface AccessScope {
 }
 
 const FIRESTORE_IN_LIMIT = 30;
+const decryptedLocationCache = new Map<string, string>();
 
 export function chunkQueryIds(ids: readonly string[], size = FIRESTORE_IN_LIMIT): string[][] {
   const unique = Array.from(new Set(ids.map((id) => id.trim()).filter(Boolean)));
@@ -106,62 +107,71 @@ export function subscribeInstalaciones(
       ubicacionCifrada: entry.ubicacionCifrada,
     }));
 
+    const buildItems = () =>
+      rawDocs
+        .map((item): Instalacion => {
+          const { data, ubicacionCifrada } = item;
+          const ubicacionDescifrada = ubicacionCifrada
+            ? (decryptedLocationCache.get(ubicacionCifrada) ?? 'Cargando ubicación...')
+            : '';
+
+          const estado: EstadoConexion = isValidEnum(
+            data.estado_conexion,
+            ESTADOS_CONEXION,
+          )
+            ? data.estado_conexion
+            : 'Desconectado';
+
+          return {
+            id: item.id,
+            id_sistema: String(data.id_sistema ?? ''),
+            nombre: String(data.nombre ?? ''),
+            ubicacion_cifrada: ubicacionCifrada,
+            ubicacion_descifrada: ubicacionDescifrada,
+            token_dispositivo_cifrado: String(data.token_dispositivo_cifrado ?? ''),
+            estado_conexion: estado,
+            ultima_comunicacion: String(data.ultima_comunicacion ?? ''),
+          };
+        })
+        .sort((a, b) => a.id_sistema.localeCompare(b.id_sistema));
+
+    // Emisión inmediata desde caché local/IndexedDB sin bloquear esperando al backend
+    onData(buildItems());
+
+    const pendingPayloads = Array.from(
+      new Set(
+        rawDocs
+          .map((item) => item.ubicacionCifrada)
+          .filter((val) => val.length > 0 && !decryptedLocationCache.has(val)),
+      ),
+    );
+
+    if (pendingPayloads.length === 0) {
+      return;
+    }
+
     void (async () => {
       try {
-        const nonEmptyPayloads = rawDocs
-          .map((item) => item.ubicacionCifrada)
-          .filter((val) => val.length > 0);
-
-        const decryptedMap = new Map<string, string>();
-        if (nonEmptyPayloads.length > 0) {
-          try {
-            const results = await decryptSensitiveFields(nonEmptyPayloads);
-            nonEmptyPayloads.forEach((cipher, idx) => {
-              const item = results[idx];
-              decryptedMap.set(
-                cipher,
-                item?.ok ? item.value : (item?.value || 'Error de descifrado en servidor.'),
-              );
-            });
-          } catch {
-            nonEmptyPayloads.forEach((cipher) => {
-              decryptedMap.set(
-                cipher,
-                'Descifrado pendiente (servicio criptográfico no disponible)',
-              );
-            });
-          }
+        try {
+          const results = await decryptSensitiveFields(pendingPayloads);
+          pendingPayloads.forEach((cipher, idx) => {
+            const item = results[idx];
+            decryptedLocationCache.set(
+              cipher,
+              item?.ok ? item.value : (item?.value || 'Error de descifrado en servidor.'),
+            );
+          });
+        } catch {
+          pendingPayloads.forEach((cipher) => {
+            decryptedLocationCache.set(
+              cipher,
+              'Descifrado pendiente (servicio criptográfico no disponible)',
+            );
+          });
         }
 
-        const items = rawDocs
-          .map((item): Instalacion => {
-            const { data, ubicacionCifrada } = item;
-            const ubicacionDescifrada = ubicacionCifrada
-              ? (decryptedMap.get(ubicacionCifrada) ?? '')
-              : '';
-
-            const estado: EstadoConexion = isValidEnum(
-              data.estado_conexion,
-              ESTADOS_CONEXION,
-            )
-              ? data.estado_conexion
-              : 'Desconectado';
-
-            return {
-              id: item.id,
-              id_sistema: String(data.id_sistema ?? ''),
-              nombre: String(data.nombre ?? ''),
-              ubicacion_cifrada: ubicacionCifrada,
-              ubicacion_descifrada: ubicacionDescifrada,
-              token_dispositivo_cifrado: String(data.token_dispositivo_cifrado ?? ''),
-              estado_conexion: estado,
-              ultima_comunicacion: String(data.ultima_comunicacion ?? ''),
-            };
-          })
-          .sort((a, b) => a.id_sistema.localeCompare(b.id_sistema));
-
         if (currentSeq === seq) {
-          onData(items);
+          onData(buildItems());
         }
       } catch (error) {
         onError(
