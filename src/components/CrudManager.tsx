@@ -309,6 +309,7 @@ export default function CrudManager({
       nombre_planta: string;
       fecha_siembra: string;
       estado: EstadoCultivo;
+      diasCiclo?: number;
     }>
   >([]);
   const [initialSensores, setInitialSensores] = useState<
@@ -333,6 +334,7 @@ export default function CrudManager({
   const [cultIdSistema, setCultIdSistema] = useState('');
   const [cultNombrePlanta, setCultNombrePlanta] = useState('');
   const [cultIsCustomCrop, setCultIsCustomCrop] = useState(false);
+  const [cultDiasCiclo, setCultDiasCiclo] = useState('');
   const [cultFechaSiembra, setCultFechaSiembra] = useState('');
   const [cultEstado, setCultEstado] = useState<EstadoCultivo>('Activo');
   const [cultBusy, setCultBusy] = useState(false);
@@ -503,6 +505,7 @@ export default function CrudManager({
     setCultIdSistema('');
     setCultNombrePlanta('');
     setCultIsCustomCrop(false);
+    setCultDiasCiclo('');
     setCultFechaSiembra('');
     setCultEstado('Activo');
     setCultErrors({});
@@ -612,6 +615,7 @@ export default function CrudManager({
               nombre_planta: draft.nombre_planta.trim(),
               fecha_siembra: draft.fecha_siembra,
               estado: draft.estado,
+              ...(draft.diasCiclo ? { diasCiclo: draft.diasCiclo } : {}),
             },
             actor,
           );
@@ -656,18 +660,35 @@ export default function CrudManager({
     }
   }
 
+  function parseCultDiasCiclo(): { valid: boolean; value?: number } {
+    const raw = cultDiasCiclo.trim();
+    if (!raw) {
+      return { valid: !cultIsCustomCrop, value: undefined };
+    }
+    const num = Math.round(Number(raw));
+    if (!Number.isFinite(num) || num < 1 || num > 3650) {
+      return { valid: false, value: undefined };
+    }
+    return { valid: true, value: num };
+  }
+
   async function handleCultSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     setCultFeedback(null);
     const errs: Record<string, boolean> = {};
     if (!cultIdCultivo.trim()) errs.id_cultivo = true;
-    if (!cultNombrePlanta.trim()) errs.nombre_planta = true;
+    const cleanNombre = cultNombrePlanta.trim();
+    if (!cleanNombre || cleanNombre === '__custom__') errs.nombre_planta = true;
     if (!/^\d{4}-\d{2}-\d{2}$/.test(cultFechaSiembra)) errs.fecha_siembra = true;
+    const cicloCheck = parseCultDiasCiclo();
+    if (!cicloCheck.valid) errs.diasCiclo = true;
     if (Object.keys(errs).length > 0) {
       setCultErrors(errs);
       setCultFeedback({
         type: 'error',
-        text: 'Revisa los campos obligatorios y el formato de fecha (AAAA-MM-DD).',
+        text: !cicloCheck.valid
+          ? 'Ingresa una duración del ciclo válida en días (1 a 3650).'
+          : 'Revisa los campos obligatorios y el formato de fecha (AAAA-MM-DD).',
       });
       return;
     }
@@ -693,9 +714,10 @@ export default function CrudManager({
           {
             id_cultivo: cultIdCultivo,
             id_sistema: cultIdSistema,
-            nombre_planta: cultNombrePlanta,
+            nombre_planta: cleanNombre,
             fecha_siembra: cultFechaSiembra,
             estado: cultEstado,
+            ...(cicloCheck.value !== undefined ? { diasCiclo: cicloCheck.value } : {}),
           },
           actor,
         );
@@ -705,9 +727,10 @@ export default function CrudManager({
           {
             id_cultivo: cultIdCultivo,
             id_sistema: cultIdSistema,
-            nombre_planta: cultNombrePlanta,
+            nombre_planta: cleanNombre,
             fecha_siembra: cultFechaSiembra,
             estado: cultEstado,
+            ...(cicloCheck.value !== undefined ? { diasCiclo: cicloCheck.value } : {}),
           },
           actor,
         );
@@ -1043,6 +1066,7 @@ export default function CrudManager({
       setCultIdCultivo(draft.id_cultivo);
       setCultNombrePlanta(draft.nombre_planta);
       setCultIsCustomCrop(Boolean(draft.nombre_planta.trim()) && !findCropByName(draft.nombre_planta));
+      setCultDiasCiclo(draft.diasCiclo ? String(draft.diasCiclo) : '');
       setCultFechaSiembra(draft.fecha_siembra);
       setCultEstado(draft.estado);
       setCultIdSistema(instIdSistema.trim());
@@ -1056,6 +1080,7 @@ export default function CrudManager({
       );
       setCultNombrePlanta('');
       setCultIsCustomCrop(false);
+      setCultDiasCiclo('');
       setCultFechaSiembra(new Date().toISOString().slice(0, 10));
       setCultEstado('Activo');
       setCultIdSistema(source === 'detail-inst' && detailInst ? detailInst.id_sistema : instIdSistema.trim());
@@ -1209,13 +1234,18 @@ export default function CrudManager({
       setCultFeedback(null);
       const errs: Record<string, boolean> = {};
       if (!cultIdCultivo.trim()) errs.id_cultivo = true;
-      if (!cultNombrePlanta.trim()) errs.nombre_planta = true;
+      const cleanNombre = cultNombrePlanta.trim();
+      if (!cleanNombre || cleanNombre === '__custom__') errs.nombre_planta = true;
       if (!/^\d{4}-\d{2}-\d{2}$/.test(cultFechaSiembra)) errs.fecha_siembra = true;
+      const cicloCheck = parseCultDiasCiclo();
+      if (!cicloCheck.valid) errs.diasCiclo = true;
       if (Object.keys(errs).length > 0) {
         setCultErrors(errs);
         setCultFeedback({
           type: 'error',
-          text: 'Revisa los campos obligatorios y la fecha de siembra.',
+          text: !cicloCheck.valid
+            ? 'Ingresa una duración del ciclo válida en días (1 a 3650).'
+            : 'Revisa los campos obligatorios y la fecha de siembra.',
         });
         return;
       }
@@ -1238,9 +1268,10 @@ export default function CrudManager({
               ? initialCultivos[subModal.editIndex].tempId
               : `${Date.now()}-${initialCultivos.length}`,
           id_cultivo: cultIdCultivo.trim(),
-          nombre_planta: cultNombrePlanta.trim(),
+          nombre_planta: cleanNombre,
           fecha_siembra: cultFechaSiembra,
           estado: cultEstado,
+          ...(cicloCheck.value !== undefined ? { diasCiclo: cicloCheck.value } : {}),
         };
         setInitialCultivos((prev) =>
           subModal.editIndex !== undefined
@@ -1259,15 +1290,16 @@ export default function CrudManager({
             {
               id_cultivo: cultIdCultivo.trim(),
               id_sistema: detailInst.id_sistema,
-              nombre_planta: cultNombrePlanta.trim(),
+              nombre_planta: cleanNombre,
               fecha_siembra: cultFechaSiembra,
               estado: cultEstado,
+              ...(cicloCheck.value !== undefined ? { diasCiclo: cicloCheck.value } : {}),
             },
             actor,
           );
           setDetailFeedback({
             type: 'ok',
-            text: `Cultivo ${cultNombrePlanta.trim()} agregado a ${detailInst.nombre}.`,
+            text: `Cultivo ${cleanNombre} agregado a ${detailInst.nombre}.`,
           });
           setSubModal(null);
         } catch (error) {
@@ -1474,12 +1506,21 @@ export default function CrudManager({
                   onChange={(val) => {
                     if (val === '__custom__') {
                       setCultIsCustomCrop(true);
-                      if (matchedCrop) setCultNombrePlanta('');
+                      if (matchedCrop) {
+                        setCultNombrePlanta('');
+                        setCultDiasCiclo('');
+                      }
                     } else {
                       setCultIsCustomCrop(false);
                       setCultNombrePlanta(val);
+                      const picked = findCropByName(val);
+                      if (picked) {
+                        setCultDiasCiclo(
+                          String(Math.round((picked.diasCosechaMin + picked.diasCosechaMax) / 2)),
+                        );
+                      }
                     }
-                    setCultErrors((p) => ({ ...p, nombre_planta: false }));
+                    setCultErrors((p) => ({ ...p, nombre_planta: false, diasCiclo: false }));
                   }}
                   options={cropSelectOptions}
                 />
@@ -1497,6 +1538,32 @@ export default function CrudManager({
                     className={inputClass(cultErrors.nombre_planta)}
                   />
                 )}
+
+                <div>
+                  <label htmlFor="cult-dias-ciclo" className={LABEL_CLASS}>
+                    Duración del ciclo (días)
+                  </label>
+                  <input
+                    id="cult-dias-ciclo"
+                    type="number"
+                    min={1}
+                    max={3650}
+                    step={1}
+                    value={cultDiasCiclo}
+                    onChange={(e) => {
+                      setCultDiasCiclo(e.target.value);
+                      setCultErrors((p) => ({ ...p, diasCiclo: false }));
+                    }}
+                    placeholder={
+                      matchedCrop
+                        ? String(
+                            Math.round((matchedCrop.diasCosechaMin + matchedCrop.diasCosechaMax) / 2),
+                          )
+                        : 'Ej. 45'
+                    }
+                    className={inputClass(cultErrors.diasCiclo)}
+                  />
+                </div>
 
                 {matchedCrop && (
                   <div className="rounded-2xl border-0 bg-[#E2EFE6]/75 px-4 py-3 text-xs text-slate-700">
@@ -2196,9 +2263,22 @@ export default function CrudManager({
                                 setCultIdCultivo(cult.id_cultivo);
                                 setCultIdSistema(cult.id_sistema);
                                 setCultNombrePlanta(cult.nombre_planta);
+                                const matchedEdit = findCropByName(cult.nombre_planta);
                                 setCultIsCustomCrop(
-                                  Boolean(cult.nombre_planta.trim()) &&
-                                    !findCropByName(cult.nombre_planta),
+                                  Boolean(cult.nombre_planta.trim()) && !matchedEdit,
+                                );
+                                setCultDiasCiclo(
+                                  cult.diasCiclo
+                                    ? String(cult.diasCiclo)
+                                    : matchedEdit
+                                      ? String(
+                                          Math.round(
+                                            (matchedEdit.diasCosechaMin +
+                                              matchedEdit.diasCosechaMax) /
+                                              2,
+                                          ),
+                                        )
+                                      : '',
                                 );
                                 setCultFechaSiembra(cult.fecha_siembra);
                                 setCultEstado(cult.estado);

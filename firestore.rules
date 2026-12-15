@@ -29,6 +29,7 @@ rules_version = '2';
 //   - nombre_planta: string (required, 1..150 chars)
 //   - fecha_siembra: string (required, 1..64 chars)
 //   - estado: string (required, enum: 'Activo' | 'En cosecha' | 'Inactivo')
+//   - diasCiclo: number (optional, > 0 && <= 3650)
 //
 // Collection: sensores/{docId} (Module 2 CRUD - Admin write, Auth read)
 //   - id_sensor: string (required, 1..100 chars)
@@ -210,13 +211,15 @@ service cloud.firestore {
           'id_sistema',
           'nombre_planta',
           'fecha_siembra',
-          'estado'
+          'estado',
+          'diasCiclo'
         ])
         && isValidNonEmptyString(data.id_cultivo, 1, 100)
         && instalacionExists(data.id_sistema)
         && isValidNonEmptyString(data.nombre_planta, 1, 150)
         && isValidDateOrIsoTimestamp(data.fecha_siembra)
-        && data.estado in ['Activo', 'En cosecha', 'Inactivo'];
+        && data.estado in ['Activo', 'En cosecha', 'Inactivo']
+        && (!('diasCiclo' in data) || (data.diasCiclo is number && data.diasCiclo > 0 && data.diasCiclo <= 3650));
     }
 
     function isValidSensor(data) {

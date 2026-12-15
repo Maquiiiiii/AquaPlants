@@ -53,6 +53,7 @@ export interface Cultivo {
   nombre_planta: string;
   fecha_siembra: string;
   estado: EstadoCultivo;
+  diasCiclo?: number;
 }
 
 export interface CultivoInput {
@@ -61,6 +62,7 @@ export interface CultivoInput {
   nombre_planta: string;
   fecha_siembra: string;
   estado: EstadoCultivo;
+  diasCiclo?: number;
 }
 
 export interface Sensor {
