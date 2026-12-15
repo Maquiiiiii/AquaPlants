@@ -860,7 +860,7 @@ export default function SecurityAudit({ profile }: SecurityAuditProps) {
       </div>
 
       {streamError && (
-        <p role="alert" className="rounded-2xl border-0 bg-[#FDF7F7] px-4 py-3 text-sm text-[#9E2A2B]">
+        <p role="alert" className="rounded-2xl border-0 bg-red-50 px-4 py-3 text-sm text-red-700">
           {streamError}
         </p>
       )}
@@ -944,7 +944,7 @@ export default function SecurityAudit({ profile }: SecurityAuditProps) {
               className={`mt-3 rounded-xl px-3.5 py-2 text-xs font-medium ${
                 policyFeedback.type === 'ok'
                   ? 'bg-[#E2EFE6] text-[#1B432C]'
-                  : 'bg-[#FDF7F7] text-[#9E2A2B]'
+                  : 'bg-red-50 text-red-700'
               }`}
             >
               {policyFeedback.text}
@@ -1031,7 +1031,7 @@ export default function SecurityAudit({ profile }: SecurityAuditProps) {
               className={`mb-4 rounded-2xl border-0 px-4 py-2.5 text-xs font-medium ${
                 rbacFeedback.type === 'ok'
                   ? 'bg-[#E2EFE6] text-[#1B432C]'
-                  : 'bg-[#FDF7F7] text-[#9E2A2B]'
+                  : 'bg-red-50 text-red-700'
               }`}
             >
               {rbacFeedback.text}

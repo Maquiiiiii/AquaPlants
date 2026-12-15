@@ -247,7 +247,7 @@ export default function App() {
               type="button"
               onClick={() => setMobileMenuOpen(false)}
               aria-label="Cerrar menú móvil"
-              className="flex h-8 w-8 items-center justify-center rounded-lg bg-white/5 text-[#9BB5A7] transition-colors hover:bg-white/10 hover:text-[#F2F0EC] lg:hidden"
+              className="flex h-8 w-8 items-center justify-center rounded-lg bg-white/5 text-emerald-100/85 transition-colors hover:bg-white/10 hover:text-white lg:hidden"
             >
               <X className="h-4 w-4" strokeWidth={1.75} />
             </button>
@@ -279,7 +279,7 @@ export default function App() {
             </div>
             <div className="min-w-0">
               <p className="truncate text-sm font-medium text-[#F2F0EC]">{displayName}</p>
-              <p className="truncate text-xs text-[#9BB5A7]">{displayRole}</p>
+              <p className="truncate text-xs text-emerald-100/85">{displayRole}</p>
             </div>
           </div>
 
@@ -288,7 +288,7 @@ export default function App() {
             onClick={() => void handleLogout()}
             aria-label="Cerrar sesión"
             title="Cerrar sesión"
-            className="shrink-0 rounded-lg p-1.5 text-[#9BB5A7] transition-colors hover:bg-white/10 hover:text-[#F2F0EC]"
+            className="shrink-0 rounded-lg p-1.5 text-emerald-100/85 transition-colors hover:bg-white/10 hover:text-white"
           >
             <LogOut className="h-4 w-4" strokeWidth={1.75} />
           </button>

@@ -13,6 +13,24 @@ const KNOWN_LABELS: Record<string, string> = {
   umbral_max: 'Máximo permitido',
 };
 
+export const VARIABLE_COLORS: Record<string, string> = {
+  temperatura: '#F97316',
+  humedad: '#38BDF8',
+  caudal: '#2563EB',
+  consumo_hidrico: '#2563EB',
+  nutrientes: '#7C3AED',
+  conductividad: '#7C3AED',
+  fotoperiodo: '#EAB308',
+  nivel_reservorio: '#0D9488',
+  ph: '#06B6D4',
+  oxigeno_disuelto: '#06B6D4',
+};
+
+export function getVariableColor(raw: string): string {
+  const key = raw.trim().toLowerCase();
+  return VARIABLE_COLORS[key] ?? '#00753A';
+}
+
 export function formatVariableLabel(raw: string): string {
   const key = raw.trim().toLowerCase();
   if (!key) return '';

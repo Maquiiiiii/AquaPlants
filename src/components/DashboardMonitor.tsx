@@ -77,7 +77,7 @@ import {
 import { groupActiveAlerts } from '../utils/alertGrouping';
 import { computeHarvestCountdown } from '../data/cropCatalog';
 import { useAnimatedModal } from '../hooks/useAnimatedModal';
-import { formatVariableLabel } from '../utils/formatters';
+import { formatVariableLabel, getVariableColor } from '../utils/formatters';
 import AlertGroup from './AlertGroup';
 import CustomSelect from './CustomSelect';
 
@@ -106,8 +106,8 @@ const GOLDEN_RATIO = 0.61803398875;
 const SERIES_SATURATIONS = [62, 74, 52] as const;
 const SERIES_LIGHTNESSES = [36, 46, 28] as const;
 
-function getSensorSeriesColor(index: number): string {
-  if (index === 0) return 'hsl(146, 43%, 18%)';
+function getSensorSeriesColor(index: number, tipoVariable?: string): string {
+  if (index === 0) return tipoVariable ? getVariableColor(tipoVariable) : 'hsl(146, 43%, 18%)';
   const hue = Math.round(65 + ((index * GOLDEN_RATIO) % 1) * 260);
   const sat = SERIES_SATURATIONS[index % 3];
   const light = SERIES_LIGHTNESSES[Math.floor(index / 3) % 3];
@@ -1003,7 +1003,7 @@ export default function DashboardMonitor({
     return chartSensorsForVariable.map((sensor, index) => ({
       sensor,
       index,
-      color: getSensorSeriesColor(index),
+      color: getSensorSeriesColor(index, sensor.tipo_variable),
       dataKey: `series_${sensor.id_sensor}`,
       instalacionNombre:
         instNameMap.get(sensor.id_sistema) ?? sensor.id_sistema,
@@ -1772,7 +1772,7 @@ export default function DashboardMonitor({
       {streamError && (
         <p
           role="alert"
-          className="rounded-xl bg-red-50 px-4 py-3 text-sm text-red-800"
+          className="rounded-xl bg-red-50 px-4 py-3 text-sm text-red-700"
         >
           Error de sincronización en tiempo real: {streamError}
         </p>
@@ -1783,7 +1783,7 @@ export default function DashboardMonitor({
           role={actionFeedback.type === 'error' ? 'alert' : 'status'}
           className={`rounded-xl px-4 py-3 text-sm ${
             actionFeedback.type === 'error'
-              ? 'bg-red-50 text-red-800'
+              ? 'bg-red-50 text-red-700'
               : 'bg-emerald-50 text-emerald-900'
           }`}
         >
@@ -2544,8 +2544,8 @@ export default function DashboardMonitor({
                   >
                     <defs>
                       <linearGradient id="aquaplantsAreaGrad" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="0%" stopColor="#00753A" stopOpacity={0.18} />
-                        <stop offset="100%" stopColor="#00753A" stopOpacity={0} />
+                        <stop offset="0%" stopColor={getVariableColor(effectiveChartVariable)} stopOpacity={0.22} />
+                        <stop offset="100%" stopColor={getVariableColor(effectiveChartVariable)} stopOpacity={0} />
                       </linearGradient>
                     </defs>
                     <CartesianGrid vertical={false} stroke="#F1F5F9" />
@@ -2702,7 +2702,7 @@ export default function DashboardMonitor({
                   <Area
                     type="monotone"
                     dataKey="valor"
-                    stroke="#00753A"
+                    stroke={getVariableColor(effectiveChartVariable)}
                     strokeWidth={2.5}
                     fill="url(#aquaplantsAreaGrad)"
                     connectNulls={false}
@@ -3194,7 +3194,8 @@ export default function DashboardMonitor({
                       yAxisId="left"
                       dataKey="consumo_hidrico"
                       name="Consumo hídrico (L)"
-                      fill="#527965"
+                      fill={getVariableColor('consumo_hidrico')}
+                      fillOpacity={0.75}
                       radius={[6, 6, 0, 0]}
                     />
                     <Line
@@ -3202,7 +3203,7 @@ export default function DashboardMonitor({
                       type="monotone"
                       dataKey="caudal"
                       name="Caudal (L/min)"
-                      stroke="#00753A"
+                      stroke={getVariableColor('caudal')}
                       strokeWidth={2}
                       dot={false}
                     />

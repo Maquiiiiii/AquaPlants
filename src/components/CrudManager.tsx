@@ -2002,7 +2002,7 @@ export default function CrudManager({
       {subscriptionError && (
         <p
           role="alert"
-          className="rounded-xl bg-red-50 px-4 py-3 text-sm text-red-800"
+          className="rounded-xl bg-red-50 px-4 py-3 text-sm text-red-700"
         >
           {subscriptionError}
         </p>
@@ -2013,7 +2013,7 @@ export default function CrudManager({
           role={activeFeedback.type === 'error' ? 'alert' : 'status'}
           className={`flex items-center gap-2 rounded-xl px-4 py-3 text-sm ${
             activeFeedback.type === 'error'
-              ? 'bg-red-50 text-red-800'
+              ? 'bg-red-50 text-red-700'
               : 'bg-emerald-50 text-emerald-900'
           }`}
         >
@@ -2580,7 +2580,7 @@ export default function CrudManager({
             {activeFeedback && activeFeedback.type === 'error' && (
               <p
                 role="alert"
-                className="mb-4 rounded-xl bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-800"
+                className="mb-4 rounded-xl bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700"
               >
                 {activeFeedback.text}
               </p>

@@ -370,7 +370,7 @@ export default function IotSimulator({ profile, userUid, userEmail }: IotSimulat
       </div>
 
       {streamError && (
-        <p role="alert" className="rounded-2xl border-0 bg-[#FDF7F7] px-4 py-3 text-sm text-[#9E2A2B]">
+        <p role="alert" className="rounded-2xl border-0 bg-red-50 px-4 py-3 text-sm text-red-700">
           {streamError}
         </p>
       )}

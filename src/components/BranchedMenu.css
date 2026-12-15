@@ -59,7 +59,7 @@
   padding: 6px 4px;
   border: 0;
   background: transparent;
-  color: color-mix(in srgb, var(--bm-ink) 62%, transparent);
+  color: color-mix(in srgb, var(--bm-ink) 88%, transparent);
   font-size: 13px;
   font-weight: 600;
   line-height: 20px;
@@ -71,7 +71,7 @@
 
 .branched-menu__head:hover,
 .branched-menu__head[data-active='true'] {
-  color: var(--bm-ink);
+  color: #ffffff;
 }
 
 .branched-menu__head:focus-visible,
@@ -124,7 +124,7 @@
   padding: 0 4px;
   border: 0;
   background: transparent;
-  color: color-mix(in srgb, var(--bm-ink) 62%, transparent);
+  color: color-mix(in srgb, var(--bm-ink) 88%, transparent);
   font-size: 14px;
   font-weight: 500;
   line-height: 20px;
@@ -135,7 +135,7 @@
 }
 
 .branched-menu__item:hover {
-  color: var(--bm-ink);
+  color: #ffffff;
 }
 
 .branched-menu__item[data-active='true'] {
