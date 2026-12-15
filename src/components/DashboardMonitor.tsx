@@ -76,7 +76,7 @@ import {
   measureServerClockOffsetMs,
 } from '../utils/connectionStatus';
 import { groupActiveAlerts } from '../utils/alertGrouping';
-import { computeHarvestCountdown } from '../data/cropCatalog';
+import { computeCropProgress, computeHarvestCountdown } from '../data/cropCatalog';
 import { useAnimatedModal } from '../hooks/useAnimatedModal';
 import { formatVariableLabel, getVariableColor } from '../utils/formatters';
 import AlertGroup from './AlertGroup';
@@ -158,6 +158,22 @@ interface ChartPoint {
     | null
     | undefined
     | Record<string, MultiSensorReadingMeta>;
+}
+
+interface DrilldownPointInfo {
+  id_sensor: string;
+  id_sistema: string;
+  instalacionNombre: string;
+  sensor: Sensor | null;
+  cultivo: Cultivo | null;
+  cultivoProgressLabel: string | null;
+  valor: number;
+  unidad: string;
+  fullDateTime: string;
+  severity: ChartPointSeverity;
+  deviationLabel: string;
+  rangeLabel: string | null;
+  activeAlerts: Alerta[];
 }
 
 function computeAdaptiveGapThresholdMs(timestampsMs: readonly number[]): number {
@@ -570,6 +586,11 @@ export default function DashboardMonitor({
     startX: number;
     startDomain: [number, number];
   } | null>(null);
+  const dragStartClientXRef = useRef(0);
+  const dragDistanceRef = useRef(0);
+  const [drilldownPoint, setDrilldownPoint] = useState<DrilldownPointInfo | null>(null);
+  const { shouldRender: isDrilldownMounted, isClosing: isDrilldownClosing } =
+    useAnimatedModal(Boolean(drilldownPoint));
   const [chartTimePreset, setChartTimePreset] = useState<ChartTimePreset>('global');
   const [chartCustomMode, setChartCustomMode] = useState<'hours' | 'days' | 'dates'>('days');
   const [chartCustomHours, setChartCustomHours] = useState<string>('6');
@@ -1491,6 +1512,75 @@ export default function DashboardMonitor({
       el.removeEventListener('wheel', handleWheel);
     };
   }, [chartData]);
+
+  function openDrilldownFromPoint(point: ChartPoint, preferredSensorId?: string) {
+    let pickedIdSensor = point.id_sensor;
+    let pickedIdSistema = point.id_sistema;
+    let pickedInstNombre = point.instalacionNombre;
+    let pickedValor = typeof point.valor === 'number' ? point.valor : 0;
+    let pickedUnidad = point.unidad;
+    let pickedSeverity = point.severity;
+    let pickedDeviation = point.deviationLabel;
+    let pickedRangeLabel = point.rangeLabel ?? null;
+
+    if (isMultiSensorMode && point.sensorMeta) {
+      const metas = Object.values(point.sensorMeta);
+      const preferred = preferredSensorId ? point.sensorMeta[preferredSensorId] : undefined;
+      const prioritized =
+        preferred ??
+        [...metas].sort((a, b) => {
+          const rank = (s: ChartPointSeverity) =>
+            s === 'critica' ? 0 : s === 'advertencia' ? 1 : 2;
+          return rank(a.severity) - rank(b.severity);
+        })[0];
+
+      if (prioritized) {
+        pickedIdSensor = prioritized.id_sensor;
+        pickedIdSistema = prioritized.id_sistema;
+        pickedInstNombre = prioritized.instalacionNombre;
+        pickedValor = prioritized.valor;
+        pickedUnidad = prioritized.unidad;
+        pickedSeverity = prioritized.severity;
+        pickedDeviation = prioritized.deviationLabel;
+        pickedRangeLabel = prioritized.rangeLabel;
+      }
+    }
+
+    const sensorObj = sensores.find((s) => s.id_sensor === pickedIdSensor) ?? null;
+    const cultivoObj = activeCultivoBySystem.get(pickedIdSistema) ?? null;
+    const progress = cultivoObj
+      ? computeCropProgress(
+          cultivoObj.nombre_planta,
+          cultivoObj.fecha_siembra,
+          cultivoObj.estado,
+          undefined,
+          cultivoObj.diasCiclo,
+        )
+      : null;
+    const sensorAlerts = alertas.filter(
+      (a) => a.id_sensor === pickedIdSensor && a.estado === 'Activa',
+    );
+
+    setDrilldownPoint({
+      id_sensor: pickedIdSensor,
+      id_sistema: pickedIdSistema,
+      instalacionNombre: pickedInstNombre,
+      sensor: sensorObj,
+      cultivo: cultivoObj,
+      cultivoProgressLabel: progress?.label ?? null,
+      valor: pickedValor,
+      unidad: pickedUnidad,
+      fullDateTime: point.fullDateTime,
+      severity: pickedSeverity,
+      deviationLabel: pickedDeviation,
+      rangeLabel:
+        pickedRangeLabel ??
+        (sensorObj
+          ? `${sensorObj.umbral_min}–${sensorObj.umbral_max} ${formatUnit(sensorObj.unidad)}`
+          : null),
+      activeAlerts: sensorAlerts,
+    });
+  }
 
   function formatChartAxisTick(tsMs: number): string {
     if (!Number.isFinite(tsMs)) return '';
@@ -2608,6 +2698,8 @@ export default function DashboardMonitor({
           <div
             ref={chartContainerRef}
             onMouseDown={(e) => {
+              dragStartClientXRef.current = e.clientX;
+              dragDistanceRef.current = 0;
               if (!chartZoomDomain || e.button !== 0) return;
               panDragRef.current = {
                 active: true,
@@ -2617,6 +2709,10 @@ export default function DashboardMonitor({
               setIsPanningChart(true);
             }}
             onMouseMove={(e) => {
+              dragDistanceRef.current = Math.max(
+                dragDistanceRef.current,
+                Math.abs(e.clientX - dragStartClientXRef.current),
+              );
               const drag = panDragRef.current;
               const container = chartContainerRef.current;
               if (!drag?.active || !container || chartData.length < 2) return;
@@ -2660,6 +2756,17 @@ export default function DashboardMonitor({
                     key={`${effectiveChartVariable}-${activeChartSensorId ?? 'all'}`}
                     data={chartData}
                     margin={{ top: 12, right: 20, left: 0, bottom: 4 }}
+                    onClick={(chartState) => {
+                      if (dragDistanceRef.current >= 5) return;
+                      const payload = (
+                        chartState as {
+                          activePayload?: Array<{ payload?: ChartPoint }>;
+                        } | null
+                      )?.activePayload?.[0]?.payload;
+                      if (payload) {
+                        openDrilldownFromPoint(payload);
+                      }
+                    }}
                   >
                     <defs>
                       <linearGradient id="aquaplantsAreaGrad" x1="0" y1="0" x2="0" y2="1">
@@ -2814,6 +2921,14 @@ export default function DashboardMonitor({
                           fill: series.color,
                           stroke: '#FFFFFF',
                           strokeWidth: 2,
+                          cursor: 'pointer',
+                          onClick: (_event: unknown, dotData: unknown) => {
+                            if (dragDistanceRef.current >= 5) return;
+                            const payload = (dotData as { payload?: ChartPoint } | undefined)?.payload;
+                            if (payload) {
+                              openDrilldownFromPoint(payload, series.sensor.id_sensor);
+                            }
+                          },
                         }}
                       />
                     );
@@ -2882,7 +2997,20 @@ export default function DashboardMonitor({
                       }
                       return <g key={`hidden-${index ?? 0}`} />;
                     }}
-                    activeDot={{ r: 5, fill: '#00753A', stroke: '#FFFFFF', strokeWidth: 2 }}
+                    activeDot={{
+                      r: 5,
+                      fill: getVariableColor(effectiveChartVariable),
+                      stroke: '#FFFFFF',
+                      strokeWidth: 2,
+                      cursor: 'pointer',
+                      onClick: (_event: unknown, dotData: unknown) => {
+                        if (dragDistanceRef.current >= 5) return;
+                        const payload = (dotData as { payload?: ChartPoint } | undefined)?.payload;
+                        if (payload) {
+                          openDrilldownFromPoint(payload);
+                        }
+                      },
+                    }}
                   />
                 )}
               </AreaChart>
@@ -3462,6 +3590,146 @@ export default function DashboardMonitor({
                 </button>
               </div>
             </form>
+          </div>,
+          document.body,
+        )}
+
+      {isDrilldownMounted &&
+        drilldownPoint &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="drilldown-modal-title"
+            className={`fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-[2px] ${
+              isDrilldownClosing ? 'animate-backdrop-out' : 'animate-backdrop-in'
+            }`}
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setDrilldownPoint(null);
+            }}
+          >
+            <div
+              className={`w-full max-w-md space-y-4 rounded-3xl bg-white p-6 shadow-2xl ${
+                isDrilldownClosing ? 'animate-modal-out' : 'animate-modal-in'
+              }`}
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <span
+                    className={`inline-flex rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                      drilldownPoint.severity === 'critica'
+                        ? 'bg-[#FAD5CE] text-[#5C1D16]'
+                        : drilldownPoint.severity === 'advertencia'
+                          ? 'bg-[#F3E5D8] text-[#5C3419]'
+                          : 'bg-[#E2EFE6] text-[#1B432C]'
+                    }`}
+                  >
+                    {drilldownPoint.severity === 'critica'
+                      ? 'Lectura crítica'
+                      : drilldownPoint.severity === 'advertencia'
+                        ? 'Advertencia'
+                        : 'En rango óptimo'}
+                  </span>
+                  <h4
+                    id="drilldown-modal-title"
+                    className="mt-1.5 text-base font-bold text-slate-900"
+                  >
+                    Diagnóstico de Lectura · {drilldownPoint.id_sensor}
+                  </h4>
+                  <p className="text-xs text-slate-500 tabular-nums">
+                    {drilldownPoint.fullDateTime}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setDrilldownPoint(null)}
+                  aria-label="Cerrar diagnóstico"
+                  className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 rounded-2xl bg-[#F4F6F5] p-4 text-xs">
+                <div>
+                  <p className="text-slate-500">Valor medido</p>
+                  <p className="mt-0.5 text-lg font-bold text-slate-900 tabular-nums">
+                    {drilldownPoint.valor} {formatUnit(drilldownPoint.unidad)}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-slate-500">Rango configurado</p>
+                  <p className="mt-0.5 text-sm font-semibold text-slate-800 tabular-nums">
+                    {drilldownPoint.rangeLabel ?? 'Sin umbral'}
+                  </p>
+                </div>
+                <div className="col-span-2">
+                  <p className="text-slate-500">Desviación</p>
+                  <p className="mt-0.5 font-semibold text-slate-800">
+                    {drilldownPoint.deviationLabel}
+                  </p>
+                </div>
+              </div>
+
+              <div className="space-y-2 text-xs text-slate-700">
+                <p>
+                  <span className="font-semibold text-slate-900">Sensor:</span>{' '}
+                  {drilldownPoint.id_sensor} ·{' '}
+                  {drilldownPoint.sensor
+                    ? `${formatVariableLabel(drilldownPoint.sensor.tipo_variable)} (${drilldownPoint.sensor.estado})`
+                    : 'No registrado'}
+                </p>
+                <p>
+                  <span className="font-semibold text-slate-900">Instalación:</span>{' '}
+                  {drilldownPoint.instalacionNombre} ({drilldownPoint.id_sistema})
+                </p>
+                <p>
+                  <span className="font-semibold text-slate-900">Cultivo asociado:</span>{' '}
+                  {drilldownPoint.cultivo
+                    ? `${drilldownPoint.cultivo.nombre_planta} · ${drilldownPoint.cultivo.estado}${
+                        drilldownPoint.cultivoProgressLabel
+                          ? ` (${drilldownPoint.cultivoProgressLabel})`
+                          : ''
+                      }`
+                    : 'Sin cultivo asignado'}
+                </p>
+                {drilldownPoint.activeAlerts.length > 0 && (
+                  <p className="rounded-xl bg-red-50 px-3 py-2 font-medium text-red-700">
+                    {drilldownPoint.activeAlerts.length} alerta(s) activa(s) en este sensor:{' '}
+                    {drilldownPoint.activeAlerts[0].mensaje}
+                  </p>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                {onNavigateToCrud && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDrilldownPoint(null);
+                      onNavigateToCrud('sensores');
+                    }}
+                    className="rounded-xl bg-[#F4F6F5] px-4 py-2 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-200/80"
+                  >
+                    Ir a Gestión de Operaciones
+                  </button>
+                )}
+                {(drilldownPoint.severity !== 'optimo' ||
+                  drilldownPoint.activeAlerts.length > 0) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDrilldownPoint(null);
+                      alertsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                    }}
+                    className="rounded-xl bg-[#00753A] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#00612F]"
+                  >
+                    Ir a Alertas
+                  </button>
+                )}
+              </div>
+            </div>
           </div>,
           document.body,
         )}

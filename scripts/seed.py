@@ -5,6 +5,7 @@ Puebla Cloud Firestore con:
   - 7 instalaciones (AQP-004..AQP-010, ubicacion_cifrada y token_dispositivo_cifrado en formato v1:salt:iv:cipher)
   - 15 cultivos (CUL-003..CUL-017) asociados a las instalaciones
   - 32 sensores (SEN-<TIPO>-<NN>) distribuidos con tipos, unidades y umbrales compatibles con firestore.rules
+  - 14 alertas (ALT-001..ALT-014: 10 resueltas + 4 activas) coherentes con sensores y cultivos reales
 
 Uso:
   python scripts/seed.py          # Crea o actualiza de forma idempotente (merge=True)
@@ -327,15 +328,91 @@ def build_organic_telemetry(hmac_secret: str) -> list[tuple[str, dict]]:
     return records
 
 
+def build_seed_alertas() -> list[tuple[str, dict]]:
+    now_utc = datetime.now(timezone.utc)
+
+    # 10 resueltas (timestamps escalonados en últimos 3 días, resolución entre 19 y 91 min)
+    resolved_specs = [
+        ("ALT-001", "AQP-001", "SEN-CAU-01", "caudal", 6.8, "Mínimo (10)", "Sensor SEN-CAU-01 (caudal) registró 6.8 L/min, por debajo del mínimo (10 L/min).", "Crítica", 68, 24, "Obstrucción", "Limpieza de filtro principal y purga de línea de impulsión"),
+        ("ALT-002", "AQP-004", "SEN-TMP-01", "temperatura", 29.4, "Máximo (26)", "Sensor SEN-TMP-01 (temperatura) registró 29.4 °C, por encima del máximo (26 °C).", "Advertencia", 61, 35, "Falla eléctrica", "Reinicio de extractor cenital y apertura de ventilación lateral"),
+        ("ALT-003", "AQP-004", "SEN-NUT-02", "nutrientes", 1480.0, "Máximo (1250)", "Sensor SEN-NUT-02 (nutrientes) registró 1480 ppm, por encima del máximo (1250 ppm).", "Advertencia", 52, 42, "Error de dosificación", "Dilución controlada con agua osmotizada y recalibración de bomba peristáltica"),
+        ("ALT-004", "AQP-005", "SEN-HUM-04", "humedad", 84.5, "Máximo (75)", "Sensor SEN-HUM-04 (humedad) registró 84.5 %, por encima del máximo (75 %).", "Advertencia", 45, 55, "Otro", "Activación de ciclo de deshumidificación y circulación de aire"),
+        ("ALT-005", "AQP-008", "SEN-NIV-02", "nivel_reservorio", 18.0, "Mínimo (25)", "Sensor SEN-NIV-02 (nivel_reservorio) registró 18 %, por debajo del mínimo (25 %).", "Crítica", 38, 19, "Fuga", "Reparación de acople en retorno y reposición de nivel de estanque"),
+        ("ALT-006", "AQP-002", "SEN-CAU-03", "caudal", 27.6, "Máximo (22)", "Sensor SEN-CAU-03 (caudal) registró 27.6 L/min, por encima del máximo (22 L/min).", "Crítica", 31, 68, "Fuga", "Regulación de válvula de bypass y sellado de derivación"),
+        ("ALT-007", "AQP-006", "SEN-TMP-03", "temperatura", 13.8, "Mínimo (17)", "Sensor SEN-TMP-03 (temperatura) registró 13.8 °C, por debajo del mínimo (17 °C).", "Advertencia", 24, 48, "Falla eléctrica", "Reposición de termostato nocturno y cierre de cortina térmica"),
+        ("ALT-008", "AQP-007", "SEN-NUT-05", "nutrientes", 2.75, "Máximo (2.2)", "Sensor SEN-NUT-05 (nutrientes) registró 2.75 mS/cm, por encima del máximo (2.2 mS/cm).", "Crítica", 17, 82, "Error de dosificación", "Recambio parcial de solución nutritiva y verificación de conductivímetro"),
+        ("ALT-009", "AQP-010", "SEN-NIV-03", "nivel_reservorio", 21.5, "Mínimo (30)", "Sensor SEN-NIV-03 (nivel_reservorio) registró 21.5 %, por debajo del mínimo (30 %).", "Crítica", 11, 91, "Sensor descalibrado", "Recalibración de sonda ultrasónica y verificación visual de nivel"),
+        ("ALT-010", "AQP-005", "SEN-CAU-06", "caudal", 1.9, "Mínimo (3)", "Sensor SEN-CAU-06 (caudal) registró 1.9 L/min, por debajo del mínimo (3 L/min).", "Crítica", 6, 29, "Obstrucción", "Desobstrucción de boquillas nebulizadoras en módulo NFT"),
+    ]
+
+    alertas: list[tuple[str, dict]] = []
+    for doc_id, id_sis, id_sen, tipo, valor, umbral_sup, msg, nivel, hours_ago, resolve_min, causa, accion in resolved_specs:
+        ts_dt = now_utc - timedelta(hours=hours_ago)
+        res_dt = ts_dt + timedelta(minutes=resolve_min)
+        alertas.append(
+            (
+                doc_id,
+                {
+                    "id_sistema": id_sis,
+                    "id_sensor": id_sen,
+                    "tipo_variable": tipo,
+                    "valor_registrado": valor,
+                    "umbral_superado": umbral_sup,
+                    "mensaje": msg,
+                    "nivel": nivel,
+                    "estado": "Resuelta",
+                    "timestamp": ts_dt.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+                    "causa_raiz": causa,
+                    "resuelta_por": "admin@aquaplants.cl",
+                    "resuelta_por_uid": "seed-admin",
+                    "resuelta_en": res_dt.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+                    "accion_correctiva": accion,
+                },
+            )
+        )
+
+    # 4 activas (2 Crítica + 2 Advertencia) en 3 instalaciones con cultivos activos
+    active_specs = [
+        ("ALT-011", "AQP-004", "SEN-CAU-05", "caudal", 11.4, "Máximo (9)", "Sensor SEN-CAU-05 (caudal) registró 11.4 L/min, por encima del máximo (9 L/min).", "Crítica", 45),
+        ("ALT-012", "AQP-004", "SEN-TMP-01", "temperatura", 28.5, "Máximo (26)", "Sensor SEN-TMP-01 (temperatura) registró 28.5 °C, por encima del máximo (26 °C).", "Advertencia", 32),
+        ("ALT-013", "AQP-008", "SEN-NIV-02", "nivel_reservorio", 4.5, "Nivel crítico (<= 5%)", "Sensor SEN-NIV-02 (nivel_reservorio) registró 4.5 %, riesgo de cavitación de bomba (umbral <= 25 %).", "Crítica", 18),
+        ("ALT-014", "AQP-005", "SEN-HUM-04", "humedad", 82.0, "Máximo (75)", "Sensor SEN-HUM-04 (humedad) registró 82 %, por encima del máximo (75 %).", "Advertencia", 12),
+    ]
+
+    for doc_id, id_sis, id_sen, tipo, valor, umbral_sup, msg, nivel, mins_ago in active_specs:
+        ts_dt = now_utc - timedelta(minutes=mins_ago)
+        alertas.append(
+            (
+                doc_id,
+                {
+                    "id_sistema": id_sis,
+                    "id_sensor": id_sen,
+                    "tipo_variable": tipo,
+                    "valor_registrado": valor,
+                    "umbral_superado": umbral_sup,
+                    "mensaje": msg,
+                    "nivel": nivel,
+                    "estado": "Activa",
+                    "timestamp": ts_dt.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+                },
+            )
+        )
+
+    return alertas
+
+
 def run_seed(clean: bool, with_telemetry: bool = False) -> None:
     db, sa_path = init_firestore()
     server_env = load_dotenv_file(SERVER_DIR / ".env")
     key_version, master_secret = load_active_master_key(server_env)
 
     instalaciones, cultivos, sensores = build_seed_data(key_version, master_secret)
+    alertas = build_seed_alertas()
 
     batch = db.batch()
     if clean:
+        for doc_id, _ in alertas:
+            batch.delete(db.collection("alertas").document(doc_id))
         for doc_id, _ in sensores:
             batch.delete(db.collection("sensores").document(doc_id))
         for doc_id, _ in cultivos:
@@ -361,6 +438,8 @@ def run_seed(clean: bool, with_telemetry: bool = False) -> None:
         batch.set(db.collection("cultivos").document(doc_id), data, merge=True)
     for doc_id, data in sensores:
         batch.set(db.collection("sensores").document(doc_id), data, merge=True)
+    for doc_id, data in alertas:
+        batch.set(db.collection("alertas").document(doc_id), data, merge=True)
 
     med_count = 0
     if with_telemetry:
@@ -383,7 +462,8 @@ def run_seed(clean: bool, with_telemetry: bool = False) -> None:
         f"[SEED] Escritos/actualizados (idempotente): "
         f"{len(instalaciones)} instalaciones (AQP-004..AQP-010), "
         f"{len(cultivos)} cultivos (CUL-003..CUL-017), "
-        f"{len(sensores)} sensores (SEN-<TIPO>-<NN>)"
+        f"{len(sensores)} sensores (SEN-<TIPO>-<NN>) y "
+        f"{len(alertas)} alertas (ALT-001..ALT-014: 10 resueltas, 4 activas)"
         + (f" y {med_count} mediciones orgánicas." if med_count > 0 else ".")
     )
 
