@@ -305,6 +305,7 @@ export async function createCultivoTx(
     nombre_planta?: unknown;
     fecha_siembra?: unknown;
     estado?: unknown;
+    diasCiclo?: unknown;
   },
   auditHmacSecret: string,
 ): Promise<{ id: string }> {
@@ -321,6 +322,15 @@ export async function createCultivoTx(
     !(ESTADOS_CULTIVO as readonly string[]).includes(input.estado)
   ) {
     throw new ValidationError('Estado de cultivo inválido.');
+  }
+
+  let diasCiclo: number | undefined;
+  if (input.diasCiclo !== undefined && input.diasCiclo !== null) {
+    const num = Number(input.diasCiclo);
+    if (!Number.isFinite(num) || num <= 0 || num > 3650) {
+      throw new ValidationError('diasCiclo debe ser un número mayor a 0 (máx. 3650 días).');
+    }
+    diasCiclo = Math.round(num);
   }
 
   const estado = input.estado;
@@ -368,6 +378,7 @@ export async function createCultivoTx(
       nombre_planta: nombrePlanta,
       fecha_siembra: fechaSiembra,
       estado,
+      ...(diasCiclo !== undefined ? { diasCiclo } : {}),
     });
 
     const auditEntry = buildServerAuditEntry(
@@ -391,6 +402,7 @@ export async function updateCultivoTx(
     nombre_planta?: unknown;
     fecha_siembra?: unknown;
     estado?: unknown;
+    diasCiclo?: unknown;
   },
   auditHmacSecret: string,
 ): Promise<{ id: string }> {
@@ -408,6 +420,15 @@ export async function updateCultivoTx(
     !(ESTADOS_CULTIVO as readonly string[]).includes(input.estado)
   ) {
     throw new ValidationError('Estado de cultivo inválido.');
+  }
+
+  let diasCiclo: number | undefined;
+  if (input.diasCiclo !== undefined && input.diasCiclo !== null) {
+    const num = Number(input.diasCiclo);
+    if (!Number.isFinite(num) || num <= 0 || num > 3650) {
+      throw new ValidationError('diasCiclo debe ser un número mayor a 0 (máx. 3650 días).');
+    }
+    diasCiclo = Math.round(num);
   }
 
   const estado = input.estado;
@@ -470,6 +491,7 @@ export async function updateCultivoTx(
       nombre_planta: nombrePlanta,
       fecha_siembra: fechaSiembra,
       estado,
+      ...(diasCiclo !== undefined ? { diasCiclo } : {}),
     });
 
     const auditEntry = buildServerAuditEntry(

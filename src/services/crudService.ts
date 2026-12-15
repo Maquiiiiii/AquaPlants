@@ -320,6 +320,7 @@ export function subscribeCultivos(
           const estado: EstadoCultivo = isValidEnum(data.estado, ESTADOS_CULTIVO)
             ? data.estado
             : 'Inactivo';
+          const rawDiasCiclo = Number(data.diasCiclo);
           return {
             id: docSnap.id,
             id_cultivo: String(data.id_cultivo ?? ''),
@@ -327,6 +328,9 @@ export function subscribeCultivos(
             nombre_planta: String(data.nombre_planta ?? ''),
             fecha_siembra: String(data.fecha_siembra ?? ''),
             estado,
+            ...(Number.isFinite(rawDiasCiclo) && rawDiasCiclo > 0
+              ? { diasCiclo: Math.round(rawDiasCiclo) }
+              : {}),
           };
         });
         chunkResults.set(chunkIdx, items);
@@ -359,12 +363,22 @@ export async function createCultivo(
     throw new Error('Estado de cultivo inválido.');
   }
 
+  let diasCiclo: number | undefined;
+  if (input.diasCiclo !== undefined && !Number.isNaN(input.diasCiclo)) {
+    const parsed = Math.round(Number(input.diasCiclo));
+    if (!Number.isFinite(parsed) || parsed < 1 || parsed > 3650) {
+      throw new Error('La duración del ciclo (días) debe ser un número entre 1 y 3650.');
+    }
+    diasCiclo = parsed;
+  }
+
   await callServerCrudApi<{ id: string }>('POST', '/api/crud/cultivos', {
     id_cultivo: idCultivo,
     id_sistema: idSistema,
     nombre_planta: nombrePlanta,
     fecha_siembra: fechaSiembra,
     estado: input.estado,
+    ...(diasCiclo !== undefined ? { diasCiclo } : {}),
   });
 }
 
@@ -385,6 +399,15 @@ export async function updateCultivo(
     throw new Error('Estado de cultivo inválido.');
   }
 
+  let diasCiclo: number | undefined;
+  if (input.diasCiclo !== undefined && !Number.isNaN(input.diasCiclo)) {
+    const parsed = Math.round(Number(input.diasCiclo));
+    if (!Number.isFinite(parsed) || parsed < 1 || parsed > 3650) {
+      throw new Error('La duración del ciclo (días) debe ser un número entre 1 y 3650.');
+    }
+    diasCiclo = parsed;
+  }
+
   await callServerCrudApi<{ id: string }>(
     'PUT',
     `/api/crud/cultivos/${encodeURIComponent(docId)}`,
@@ -394,6 +417,7 @@ export async function updateCultivo(
       nombre_planta: nombrePlanta,
       fecha_siembra: fechaSiembra,
       estado: input.estado,
+      ...(diasCiclo !== undefined ? { diasCiclo } : {}),
     },
   );
 }
