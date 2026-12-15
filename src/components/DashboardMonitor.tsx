@@ -1772,7 +1772,7 @@ export default function DashboardMonitor({
       {streamError && (
         <p
           role="alert"
-          className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
+          className="rounded-xl bg-red-50 px-4 py-3 text-sm text-red-800"
         >
           Error de sincronización en tiempo real: {streamError}
         </p>
@@ -1781,10 +1781,10 @@ export default function DashboardMonitor({
       {actionFeedback && (
         <p
           role={actionFeedback.type === 'error' ? 'alert' : 'status'}
-          className={`rounded-xl border px-4 py-3 text-sm ${
+          className={`rounded-xl px-4 py-3 text-sm ${
             actionFeedback.type === 'error'
-              ? 'border-red-200 bg-red-50 text-red-800'
-              : 'border-emerald-200 bg-emerald-50 text-emerald-900'
+              ? 'bg-red-50 text-red-800'
+              : 'bg-emerald-50 text-emerald-900'
           }`}
         >
           {actionFeedback.text}

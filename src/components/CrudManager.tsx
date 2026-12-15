@@ -2002,7 +2002,7 @@ export default function CrudManager({
       {subscriptionError && (
         <p
           role="alert"
-          className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
+          className="rounded-xl bg-red-50 px-4 py-3 text-sm text-red-800"
         >
           {subscriptionError}
         </p>
@@ -2011,10 +2011,10 @@ export default function CrudManager({
       {activeFeedback && !drawerOpen && (
         <p
           role={activeFeedback.type === 'error' ? 'alert' : 'status'}
-          className={`flex items-center gap-2 rounded-xl border px-4 py-3 text-sm ${
+          className={`flex items-center gap-2 rounded-xl px-4 py-3 text-sm ${
             activeFeedback.type === 'error'
-              ? 'border-red-200 bg-red-50 text-red-800'
-              : 'border-emerald-200 bg-emerald-50 text-emerald-900'
+              ? 'bg-red-50 text-red-800'
+              : 'bg-emerald-50 text-emerald-900'
           }`}
         >
           {activeFeedback.type === 'ok' ? (
@@ -2580,7 +2580,7 @@ export default function CrudManager({
             {activeFeedback && activeFeedback.type === 'error' && (
               <p
                 role="alert"
-                className="mb-4 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-800"
+                className="mb-4 rounded-xl bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-800"
               >
                 {activeFeedback.text}
               </p>
@@ -3054,7 +3054,7 @@ export default function CrudManager({
                 <p className="mb-1 font-semibold text-slate-700">
                   Ubicación descifrada (en memoria)
                 </p>
-                <p className="rounded-lg border border-emerald-200 bg-emerald-50/70 p-2.5 text-slate-900">
+                <p className="rounded-lg bg-emerald-50/70 p-2.5 text-slate-900">
                   {activeCryptoInst.ubicacion_descifrada ?? 'No disponible'}
                 </p>
               </div>
