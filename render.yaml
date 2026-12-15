@@ -1,0 +1,25 @@
+services:
+  - type: web
+    name: aquaplants-crypto-service
+    runtime: docker
+    rootDir: server
+    dockerfilePath: ./Dockerfile
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: PORT
+        value: "4000"
+      - key: CORS_ORIGIN
+        value: https://aquaplants-24f92.web.app,https://aquaplants-24f92.firebaseapp.com
+      - key: FIREBASE_PROJECT_ID
+        value: aquaplants-24f92
+      - key: CRYPTO_ACTIVE_KEY_VERSION
+        value: v1
+      - key: CRYPTO_MASTER_KEYS_JSON
+        sync: false
+      - key: TELEMETRY_HMAC_SECRET
+        sync: false
+      - key: AUDIT_HMAC_SECRET
+        sync: false
+      - key: FIREBASE_SERVICE_ACCOUNT_JSON
+        sync: false

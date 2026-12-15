@@ -1,25 +1,35 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   CheckCircle2,
+  Download,
   FileText,
   Printer,
   RefreshCw,
   ShieldCheck,
 } from 'lucide-react';
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Legend,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
 import { logAuditEvent, subscribeAuditLogs } from '../security/auditService';
+import { verifyTelemetrySignatures } from '../security/cryptoService';
 import {
   subscribeCultivos,
   subscribeInstalaciones,
   subscribeSensores,
 } from '../services/crudService';
 import {
-  calcularHashIntegridad,
   subscribeAlertas,
   subscribeMediciones,
 } from '../services/iotService';
 import type { AuditLogEntry, UserProfile } from '../types/auth';
 import {
-  TIPOS_VARIABLE,
   UNIDAD_POR_VARIABLE,
   type Alerta,
   type Cultivo,
@@ -28,22 +38,44 @@ import {
   type Sensor,
   type TipoVariable,
 } from '../types/domain';
+import {
+  calculateMttrByRootCause,
+  calculateMttrStats,
+  computeRootCauseDistribution,
+  computeSystemComplianceRows,
+  getPeriodBounds,
+  type AnalyticsPeriod,
+} from '../utils/analytics';
+import { downloadCsv } from '../utils/csvExport';
+import {
+  CLOCK_SYNC_INTERVAL_MS,
+  CONNECTION_REFRESH_INTERVAL_MS,
+  inferConnectionStatus,
+  measureServerClockOffsetMs,
+} from '../utils/connectionStatus';
 import { formatVariableLabel } from '../utils/formatters';
+import {
+  buildExecutiveSummaryLines,
+  computeCropTrafficLight,
+  computeDataReliability,
+  computeHistoricalVpdSummary,
+  computePeriodDeltas,
+  computeRobustVariableStats,
+  getPreviousPeriodBounds,
+} from '../utils/reportAnalytics';
+import {
+  computeCropProgress,
+  computeHarvestCountdown,
+  computeHarvestEstimate,
+  findCropByName,
+} from '../data/cropCatalog';
+import CustomSelect from './CustomSelect';
+import ReportExecutiveSummary, { type ResolutionRateKpi } from './ReportExecutiveSummary';
 
 interface ManagementReportProps {
   profile: UserProfile | null;
   userUid: string;
   userEmail: string;
-}
-
-interface VariableStats {
-  variable: TipoVariable;
-  unidad: string;
-  total: number;
-  min: string;
-  max: string;
-  promedio: string;
-  fueraUmbral: number;
 }
 
 const ACTION_LABELS: Record<string, string> = {
@@ -118,6 +150,17 @@ function getAgronomicRecommendation(alerta: Alerta): string {
   if (varKey === 'fotoperiodo') {
     return 'Ciclo de iluminación alterado: revisar temporizadores de luz para mantener el fotoperíodo óptimo.';
   }
+  if (varKey === 'temperatura') {
+    return 'Temperatura fuera de rango: ajustar ventilación o climatización del invernadero.';
+  }
+  if (varKey === 'humedad') {
+    return 'Humedad ambiental (AHT10) fuera de rango: revisar ventilación, nebulización o deshumidificadores para prevenir hongos o estrés hídrico.';
+  }
+  if (varKey === 'nivel_reservorio') {
+    return isBelowMin || alerta.valor_registrado <= 5
+      ? 'Nivel crítico de reservorio (HC-SR04): rellenar estanque de inmediato para evitar cavitación y daño en la bomba.'
+      : 'Nivel de reservorio elevado: revisar válvula de llenado o flotador para evitar rebalse.';
+  }
   return 'Revisar el estado operativo del sensor y las condiciones del invernadero.';
 }
 
@@ -136,14 +179,32 @@ export default function ManagementReport({
   const [verifiedCount, setVerifiedCount] = useState<number>(0);
   const [reportGeneratedAt, setReportGeneratedAt] = useState<Date>(() => new Date());
   const [refreshing, setRefreshing] = useState(false);
+  const [serverOffsetMs, setServerOffsetMs] = useState(0);
+  const [clockTickMs, setClockTickMs] = useState(() => Date.now());
+  const [filterSistema, setFilterSistema] = useState<string>('Todas');
+  const [analyticsPeriod, setAnalyticsPeriod] = useState<AnalyticsPeriod>('7d');
+  const [customStartDate, setCustomStartDate] = useState(() => {
+    const d = new Date(Date.now() - 7 * 86_400_000);
+    return d.toISOString().slice(0, 10);
+  });
+  const [customEndDate, setCustomEndDate] = useState(() =>
+    new Date().toISOString().slice(0, 10),
+  );
 
   useEffect(() => {
-    const unsubInst = subscribeInstalaciones(setInstalaciones, setStreamError);
-    const unsubCult = subscribeCultivos(setCultivos, setStreamError);
-    const unsubSen = subscribeSensores(setSensores, setStreamError);
-    const unsubMed = subscribeMediciones(null, setMediciones, setStreamError);
-    const unsubAle = subscribeAlertas(null, setAlertas, setStreamError);
-    const unsubLog = subscribeAuditLogs(null, setAuditLogs, setStreamError);
+    if (!profile) return;
+    const unsubInst = subscribeInstalaciones(setInstalaciones, setStreamError, profile);
+    const unsubCult = subscribeCultivos(setCultivos, setStreamError, profile);
+    const unsubSen = subscribeSensores(setSensores, setStreamError, profile);
+    const unsubMed = subscribeMediciones(500, setMediciones, setStreamError, profile);
+    const unsubAle = subscribeAlertas(200, setAlertas, setStreamError, profile);
+    const unsubLog =
+      profile.rol === 'Administrador'
+        ? subscribeAuditLogs(300, setAuditLogs, setStreamError)
+        : (() => {
+            setAuditLogs([]);
+            return () => {};
+          })();
 
     return () => {
       unsubInst();
@@ -153,77 +214,364 @@ export default function ManagementReport({
       unsubAle();
       unsubLog();
     };
+  }, [profile]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const syncClock = () => {
+      void measureServerClockOffsetMs().then((offset) => {
+        if (!cancelled) setServerOffsetMs(offset);
+      });
+    };
+    syncClock();
+    const syncTimer = window.setInterval(syncClock, CLOCK_SYNC_INTERVAL_MS);
+    const tickTimer = window.setInterval(() => {
+      setClockTickMs(Date.now());
+    }, CONNECTION_REFRESH_INTERVAL_MS);
+    return () => {
+      cancelled = true;
+      window.clearInterval(syncTimer);
+      window.clearInterval(tickTimer);
+    };
   }, []);
+
+  const { periodBounds, periodError } = useMemo(() => {
+    try {
+      const bounds = getPeriodBounds(
+        analyticsPeriod,
+        customStartDate,
+        customEndDate,
+        clockTickMs + serverOffsetMs,
+      );
+      return { periodBounds: bounds, periodError: null as string | null };
+    } catch (err) {
+      return {
+        periodBounds: null,
+        periodError: err instanceof Error ? err.message : 'Rango de fechas inválido.',
+      };
+    }
+  }, [analyticsPeriod, customStartDate, customEndDate, clockTickMs, serverOffsetMs]);
+
+  const filteredInstalaciones = useMemo(
+    () =>
+      filterSistema === 'Todas'
+        ? instalaciones
+        : instalaciones.filter((i) => i.id_sistema === filterSistema),
+    [instalaciones, filterSistema],
+  );
+
+  const filteredCultivos = useMemo(
+    () =>
+      filterSistema === 'Todas'
+        ? cultivos
+        : cultivos.filter((c) => c.id_sistema === filterSistema),
+    [cultivos, filterSistema],
+  );
+
+  const filteredSensores = useMemo(
+    () =>
+      filterSistema === 'Todas'
+        ? sensores
+        : sensores.filter((s) => s.id_sistema === filterSistema),
+    [sensores, filterSistema],
+  );
+
+  const filteredMediciones = useMemo(() => {
+    if (!periodBounds) return [] as Medicion[];
+    return mediciones.filter((m) => {
+      if (filterSistema !== 'Todas' && m.id_sistema !== filterSistema) return false;
+      const ts = Date.parse(m.timestamp);
+      return !Number.isNaN(ts) && ts >= periodBounds.startMs && ts <= periodBounds.endMs;
+    });
+  }, [mediciones, filterSistema, periodBounds]);
+
+  const filteredAlertas = useMemo(() => {
+    if (!periodBounds) return [] as Alerta[];
+    return alertas.filter((a) => {
+      if (filterSistema !== 'Todas' && a.id_sistema !== filterSistema) return false;
+      const ts = Date.parse(a.timestamp);
+      return !Number.isNaN(ts) && ts >= periodBounds.startMs && ts <= periodBounds.endMs;
+    });
+  }, [alertas, filterSistema, periodBounds]);
+
+  const previousPeriodBounds = useMemo(
+    () => (periodBounds ? getPreviousPeriodBounds(periodBounds) : null),
+    [periodBounds],
+  );
+
+  const previousMediciones = useMemo(() => {
+    if (!previousPeriodBounds) return [] as Medicion[];
+    return mediciones.filter((m) => {
+      if (filterSistema !== 'Todas' && m.id_sistema !== filterSistema) return false;
+      const ts = Date.parse(m.timestamp);
+      return (
+        !Number.isNaN(ts) &&
+        ts >= previousPeriodBounds.startMs &&
+        ts < previousPeriodBounds.endMs
+      );
+    });
+  }, [mediciones, filterSistema, previousPeriodBounds]);
+
+  const previousAlertas = useMemo(() => {
+    if (!previousPeriodBounds) return [] as Alerta[];
+    return alertas.filter((a) => {
+      if (filterSistema !== 'Todas' && a.id_sistema !== filterSistema) return false;
+      const ts = Date.parse(a.timestamp);
+      return (
+        !Number.isNaN(ts) &&
+        ts >= previousPeriodBounds.startMs &&
+        ts < previousPeriodBounds.endMs
+      );
+    });
+  }, [alertas, filterSistema, previousPeriodBounds]);
+
+  const historicalVpdSummary = useMemo(
+    () =>
+      computeHistoricalVpdSummary(
+        filteredMediciones,
+        filteredSensores,
+        filteredCultivos,
+      ),
+    [filteredMediciones, filteredSensores, filteredCultivos],
+  );
+
+  const periodDeltas = useMemo(
+    () =>
+      computePeriodDeltas({
+        currentMediciones: filteredMediciones,
+        previousMediciones,
+        currentAlertas: filteredAlertas,
+        previousAlertas,
+        sensores: filteredSensores,
+      }),
+    [
+      filteredMediciones,
+      previousMediciones,
+      filteredAlertas,
+      previousAlertas,
+      filteredSensores,
+    ],
+  );
+
+  const cropTrafficLight = useMemo(
+    () =>
+      computeCropTrafficLight({
+        cultivos: filteredCultivos,
+        instalaciones: filteredInstalaciones,
+        sensores: filteredSensores,
+        mediciones: filteredMediciones,
+        alertas: filteredAlertas,
+        vpdSummary: historicalVpdSummary,
+        nowMs: clockTickMs + serverOffsetMs,
+      }),
+    [
+      filteredCultivos,
+      filteredInstalaciones,
+      filteredSensores,
+      filteredMediciones,
+      filteredAlertas,
+      historicalVpdSummary,
+      clockTickMs,
+      serverOffsetMs,
+    ],
+  );
+
+  const dataReliability = useMemo(
+    () => computeDataReliability(filteredMediciones, filteredInstalaciones),
+    [filteredMediciones, filteredInstalaciones],
+  );
+
+  const executiveSummaryLines = useMemo(
+    () =>
+      buildExecutiveSummaryLines({
+        deltas: periodDeltas,
+        trafficLight: cropTrafficLight,
+        reliability: dataReliability,
+      }),
+    [periodDeltas, cropTrafficLight, dataReliability],
+  );
+
+  const complianceRows = useMemo(
+    () =>
+      computeSystemComplianceRows(
+        filteredInstalaciones,
+        filteredSensores,
+        filteredMediciones,
+      ),
+    [filteredInstalaciones, filteredSensores, filteredMediciones],
+  );
+
+  const mttrStats = useMemo(() => calculateMttrStats(filteredAlertas), [filteredAlertas]);
+  const mttrByRootCause = useMemo(
+    () => calculateMttrByRootCause(filteredAlertas),
+    [filteredAlertas],
+  );
+  const rootCauseData = useMemo(
+    () => computeRootCauseDistribution(filteredAlertas),
+    [filteredAlertas],
+  );
+  const resolvedAlertsTrace = useMemo(
+    () => filteredAlertas.filter((a) => a.estado === 'Resuelta'),
+    [filteredAlertas],
+  );
+  const alertHealthSummary = useMemo(() => {
+    const criticas = filteredAlertas.filter((a) => a.nivel === 'Crítica').length;
+    const advertencias = filteredAlertas.filter((a) => a.nivel === 'Advertencia').length;
+    const activas = filteredAlertas.filter((a) => a.estado === 'Activa').length;
+    const resueltas = filteredAlertas.filter((a) => a.estado === 'Resuelta').length;
+    return { criticas, advertencias, activas, resueltas };
+  }, [filteredAlertas]);
 
   useEffect(() => {
     let cancelled = false;
     async function verifyAll() {
-      const checks = await Promise.all(
-        mediciones.map(async (m) => {
-          const hash = await calcularHashIntegridad(
-            m.id_sistema,
-            m.id_dispositivo,
-            m.id_sensor,
-            m.valor,
-            m.timestamp,
+      if (filteredMediciones.length === 0) {
+        if (!cancelled) setVerifiedCount(0);
+        return;
+      }
+      if (profile?.rol !== 'Administrador') {
+        if (!cancelled) {
+          setVerifiedCount(
+            filteredMediciones.filter((m) => /^[a-f0-9]{64}$/.test(m.hash_integridad)).length,
           );
-          return hash === m.hash_integridad;
-        }),
-      );
-      if (!cancelled) {
-        setVerifiedCount(checks.filter(Boolean).length);
+        }
+        return;
+      }
+      try {
+        const ids = filteredMediciones.slice(0, 200).map((m) => m.id);
+        const results = await verifyTelemetrySignatures(ids);
+        if (!cancelled) {
+          setVerifiedCount(Object.values(results).filter(Boolean).length);
+        }
+      } catch {
+        if (!cancelled) {
+          setVerifiedCount(0);
+        }
       }
     }
     void verifyAll();
     return () => {
       cancelled = true;
     };
-  }, [mediciones]);
+  }, [filteredMediciones, profile?.rol]);
 
-  const variableStats = useMemo<VariableStats[]>(() => {
-    return TIPOS_VARIABLE.map((tv) => {
-      const items = mediciones.filter((m) => m.tipo_variable === tv);
-      if (items.length === 0) {
-        return {
-          variable: tv,
-          unidad: formatUnit(UNIDAD_POR_VARIABLE[tv]),
-          total: 0,
-          min: '—',
-          max: '—',
-          promedio: '—',
-          fueraUmbral: 0,
-        };
-      }
-      const values = items.map((m) => m.valor);
-      const min = Math.min(...values);
-      const max = Math.max(...values);
-      const avg = values.reduce((acc, v) => acc + v, 0) / values.length;
-      const fueraUmbral = items.filter((m) => m.alerta).length;
-
-      return {
-        variable: tv,
-        unidad: formatUnit(UNIDAD_POR_VARIABLE[tv]),
-        total: items.length,
-        min: min.toFixed(2),
-        max: max.toFixed(2),
-        promedio: avg.toFixed(2),
-        fueraUmbral,
-      };
-    });
-  }, [mediciones]);
+  const variableStats = useMemo(
+    () => computeRobustVariableStats(filteredMediciones, filteredSensores),
+    [filteredMediciones, filteredSensores],
+  );
 
   const alertSummary = useMemo(() => {
-    const total = alertas.length;
-    const activas = alertas.filter((a) => a.estado === 'Activa').length;
-    const resueltas = alertas.filter((a) => a.estado === 'Resuelta').length;
+    const total = filteredAlertas.length;
+    const activas = filteredAlertas.filter((a) => a.estado === 'Activa').length;
+    const resueltas = filteredAlertas.filter((a) => a.estado === 'Resuelta').length;
     const tasaResolucion = total > 0 ? Math.round((resueltas / total) * 100) : 100;
     return { total, activas, resueltas, tasaResolucion };
-  }, [alertas]);
+  }, [filteredAlertas]);
+
+  const resolutionKpi: ResolutionRateKpi = useMemo(() => {
+    const currentTotal = filteredAlertas.length;
+    const currentResolved = filteredAlertas.filter((a) => a.estado === 'Resuelta').length;
+    const currentRate =
+      currentTotal > 0 ? Math.round((currentResolved / currentTotal) * 100) : null;
+
+    const previousTotal = previousAlertas.length;
+    const previousResolved = previousAlertas.filter((a) => a.estado === 'Resuelta').length;
+    const previousRate =
+      previousTotal > 0 ? Math.round((previousResolved / previousTotal) * 100) : null;
+
+    const deltaPp =
+      currentRate !== null && previousRate !== null ? currentRate - previousRate : null;
+
+    return {
+      currentRate,
+      currentResolved,
+      currentTotal,
+      previousRate,
+      previousTotal,
+      deltaPp,
+    };
+  }, [filteredAlertas, previousAlertas]);
+
+  const planVsRealRows = useMemo(() => {
+    const complianceBySystem = new Map(complianceRows.map((r) => [r.id_sistema, r]));
+    const instNameBySystem = new Map(
+      filteredInstalaciones.map((i) => [i.id_sistema, i.nombre]),
+    );
+    const nowMs = clockTickMs + serverOffsetMs;
+
+    return filteredCultivos
+      .filter((c) => c.estado !== 'Inactivo')
+      .map((cult) => {
+        const matchedCrop = findCropByName(cult.nombre_planta);
+        const progress = computeCropProgress(
+          cult.nombre_planta,
+          cult.fecha_siembra,
+          cult.estado,
+          nowMs,
+        );
+        const countdown = computeHarvestCountdown(
+          cult.nombre_planta,
+          cult.fecha_siembra,
+          cult.estado,
+          nowMs,
+        );
+        const harvestWindow = matchedCrop
+          ? computeHarvestEstimate(matchedCrop, cult.fecha_siembra)
+          : null;
+        const sysCompliance = complianceBySystem.get(cult.id_sistema);
+
+        const hasWaterSensor = filteredSensores.some(
+          (s) => s.id_sistema === cult.id_sistema && s.tipo_variable === 'consumo_hidrico',
+        );
+        const waterReadings = filteredMediciones.filter(
+          (m) => m.id_sistema === cult.id_sistema && m.tipo_variable === 'consumo_hidrico',
+        );
+        const waterTotalL =
+          waterReadings.length > 0
+            ? Number(waterReadings.reduce((acc, m) => acc + m.valor, 0).toFixed(1))
+            : null;
+
+        let waterStatusLabel = 'Sin sensor';
+        if (hasWaterSensor) {
+          waterStatusLabel =
+            waterTotalL !== null ? `${waterTotalL} L` : 'Sin lecturas';
+        }
+
+        return {
+          id: cult.id,
+          id_cultivo: cult.id_cultivo,
+          nombre_planta: cult.nombre_planta,
+          estado: cult.estado,
+          fecha_siembra: cult.fecha_siembra,
+          instalacionLabel: cult.id_sistema
+            ? `${instNameBySystem.get(cult.id_sistema) ?? cult.id_sistema} (${cult.id_sistema})`
+            : 'Sin instalación',
+          progressLabel: progress ? progress.label : 'Especie personalizada',
+          isNearHarvest: progress?.isNearHarvest ?? false,
+          countdownLabel: countdown.label,
+          countdownStatus: countdown.status,
+          harvestLabel: harvestWindow
+            ? `${harvestWindow.minDateLabel} – ${harvestWindow.maxDateLabel}`
+            : 'Especie personalizada',
+          compliancePct: sysCompliance?.compliancePct ?? null,
+          waterStatusLabel,
+          hasWaterValue: hasWaterSensor && waterTotalL !== null,
+        };
+      });
+  }, [
+    filteredCultivos,
+    filteredInstalaciones,
+    filteredSensores,
+    filteredMediciones,
+    complianceRows,
+    clockTickMs,
+    serverOffsetMs,
+  ]);
 
   const integrityRate = useMemo(() => {
-    if (mediciones.length === 0) return 100;
-    return Math.round((verifiedCount / mediciones.length) * 100);
-  }, [mediciones.length, verifiedCount]);
+    if (filteredMediciones.length === 0) return 100;
+    return Math.round((verifiedCount / filteredMediciones.length) * 100);
+  }, [filteredMediciones.length, verifiedCount]);
 
   const actionBreakdown = useMemo(() => {
     const counts: Record<string, number> = {};
@@ -249,11 +597,71 @@ export default function ManagementReport({
         email: profile?.email ?? userEmail,
         rol: profile?.rol ?? 'Encargado de cultivo',
         accion: 'GENERAR_INFORME_GESTION',
-        detalle: `Corte ejecutivo actualizado (${instalaciones.length} instalaciones, ${mediciones.length} lecturas)`,
+        detalle: `Corte ejecutivo actualizado (${filteredInstalaciones.length} instalaciones, ${filteredMediciones.length} lecturas)`,
       });
     } finally {
       setRefreshing(false);
     }
+  }
+
+  function handleExportMedicionesCsv() {
+    if (periodError || filteredMediciones.length === 0) return;
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const headers = [
+      'Fecha y hora',
+      'Código instalación',
+      'Sensor',
+      'Variable',
+      'Valor',
+      'Unidad',
+      'Estado conexión',
+      'Fuera de rango',
+    ];
+    const rows = filteredMediciones.map((m) => [
+      m.timestamp,
+      m.id_sistema,
+      m.id_sensor,
+      formatVariableLabel(m.tipo_variable),
+      m.valor,
+      formatUnit(m.unidad),
+      m.estado_conexion,
+      m.alerta ? 'Sí' : 'No',
+    ]);
+    downloadCsv(`aquaplants-mediciones-${todayStr}.csv`, headers, rows);
+  }
+
+  function handleExportAlertasCsv() {
+    if (periodError || filteredAlertas.length === 0) return;
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const headers = [
+      'Fecha alerta',
+      'Código instalación',
+      'Sensor',
+      'Variable',
+      'Criticidad',
+      'Estado',
+      'Valor registrado',
+      'Umbral superado',
+      'Causa raíz',
+      'Responsable',
+      'Fecha cierre',
+      'Acción correctiva',
+    ];
+    const rows = filteredAlertas.map((a) => [
+      a.timestamp,
+      a.id_sistema,
+      a.id_sensor,
+      formatVariableLabel(a.tipo_variable),
+      a.nivel,
+      a.estado,
+      a.valor_registrado,
+      a.umbral_superado,
+      a.causa_raiz ?? '',
+      a.resuelta_por ?? '',
+      a.resuelta_en ?? '',
+      a.accion_correctiva ?? '',
+    ]);
+    downloadCsv(`aquaplants-alertas-${todayStr}.csv`, headers, rows);
   }
 
   function handlePrint() {
@@ -263,7 +671,7 @@ export default function ManagementReport({
   const operationStable = alertSummary.activas === 0;
 
   return (
-    <section className="print-only-container space-y-6 print:mb-0 print:px-[14mm] print:py-[12mm]">
+    <section className="view-stagger print-only-container space-y-6 print:mb-0 print:px-[14mm] print:py-[12mm]">
       {/* Encabezado editorial exclusivo para impresión / PDF */}
       <div className="mb-6 hidden flex-col items-center text-center print:flex">
         <p className="text-lg font-bold tracking-tight text-[#1B432C]">AquaPlants · AquaBrain</p>
@@ -313,6 +721,24 @@ export default function ManagementReport({
           </button>
           <button
             type="button"
+            disabled={Boolean(periodError) || filteredMediciones.length === 0}
+            onClick={handleExportMedicionesCsv}
+            className="print:hidden inline-flex items-center gap-2 rounded-full border-0 bg-[#F4F6F5] px-4 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-[#E2EFE6] hover:text-[#1B432C] disabled:cursor-not-allowed disabled:opacity-45"
+          >
+            <Download className="h-3.5 w-3.5" />
+            Exportar Mediciones (CSV)
+          </button>
+          <button
+            type="button"
+            disabled={Boolean(periodError) || filteredAlertas.length === 0}
+            onClick={handleExportAlertasCsv}
+            className="print:hidden inline-flex items-center gap-2 rounded-full border-0 bg-[#F4F6F5] px-4 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-[#E2EFE6] hover:text-[#1B432C] disabled:cursor-not-allowed disabled:opacity-45"
+          >
+            <Download className="h-3.5 w-3.5" />
+            Exportar Alertas (CSV)
+          </button>
+          <button
+            type="button"
             onClick={handlePrint}
             className="inline-flex items-center gap-2 rounded-full border-0 bg-[#00753A] px-4 py-2 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-[#00612F]"
           >
@@ -322,11 +748,200 @@ export default function ManagementReport({
         </div>
       </div>
 
+      {/* Filtros unificados (CustomSelect) */}
+      <div className="no-print print:hidden space-y-3 rounded-3xl border-0 bg-white p-5 shadow-[0_2px_12px_rgba(15,23,42,0.03)]">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div>
+            <label
+              htmlFor="report-filter-sistema"
+              className="mb-1.5 block text-[11px] font-semibold tracking-wider text-slate-500 uppercase"
+            >
+              Instalación
+            </label>
+            <CustomSelect
+              id="report-filter-sistema"
+              value={filterSistema}
+              onChange={setFilterSistema}
+              options={[
+                { value: 'Todas', label: 'Todas las instalaciones' },
+                ...instalaciones.map((inst) => ({
+                  value: inst.id_sistema,
+                  code: inst.id_sistema,
+                  label: inst.nombre,
+                })),
+              ]}
+            />
+          </div>
+
+          <div>
+            <label
+              htmlFor="report-filter-periodo"
+              className="mb-1.5 block text-[11px] font-semibold tracking-wider text-slate-500 uppercase"
+            >
+              Período
+            </label>
+            <CustomSelect
+              id="report-filter-periodo"
+              value={analyticsPeriod}
+              onChange={(val) => setAnalyticsPeriod(val as AnalyticsPeriod)}
+              options={[
+                { value: '24h', label: 'Últimas 24 horas' },
+                { value: '7d', label: 'Últimos 7 días' },
+                { value: '30d', label: 'Últimos 30 días' },
+                { value: 'custom', label: 'Personalizado (máx. 90 días)' },
+              ]}
+            />
+          </div>
+
+          {analyticsPeriod === 'custom' && (
+            <>
+              <div>
+                <label
+                  htmlFor="report-custom-start"
+                  className="mb-1.5 block text-[11px] font-semibold tracking-wider text-slate-500 uppercase"
+                >
+                  Fecha inicio
+                </label>
+                <input
+                  id="report-custom-start"
+                  type="date"
+                  value={customStartDate}
+                  onChange={(e) => setCustomStartDate(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 bg-[#F4F6F5] px-3 py-2 text-sm text-slate-800 focus:border-[#00753A] focus:bg-white focus:outline-none"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="report-custom-end"
+                  className="mb-1.5 block text-[11px] font-semibold tracking-wider text-slate-500 uppercase"
+                >
+                  Fecha término
+                </label>
+                <input
+                  id="report-custom-end"
+                  type="date"
+                  value={customEndDate}
+                  onChange={(e) => setCustomEndDate(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 bg-[#F4F6F5] px-3 py-2 text-sm text-slate-800 focus:border-[#00753A] focus:bg-white focus:outline-none"
+                />
+              </div>
+            </>
+          )}
+        </div>
+
+        {periodError && (
+          <p role="alert" className="rounded-xl bg-[#FDF7F7] px-3.5 py-2 text-xs font-medium text-[#9E2A2B]">
+            {periodError}
+          </p>
+        )}
+      </div>
+
       {streamError && (
         <p role="alert" className="rounded-2xl border-0 bg-[#FDF7F7] px-4 py-3 text-sm text-[#9E2A2B]">
           {streamError}
         </p>
       )}
+
+      {!periodError && (
+        <ReportExecutiveSummary
+          summaryLines={executiveSummaryLines}
+          deltas={periodDeltas}
+          resolutionKpi={resolutionKpi}
+          trafficLight={cropTrafficLight}
+          reliability={dataReliability}
+        />
+      )}
+
+      {/* Plan vs. Real por Ciclo de Cultivo */}
+      <div className="print-break-inside-avoid rounded-3xl border-0 bg-white p-6 shadow-[0_2px_12px_rgba(15,23,42,0.03)]">
+        <div className="flex flex-col justify-between gap-2 sm:flex-row sm:items-center">
+          <h3 className="text-base font-semibold text-slate-900">
+            Plan vs. Real por Ciclo de Cultivo ({planVsRealRows.length})
+          </h3>
+          <p className="text-xs font-medium text-slate-500">
+            Avance fenológico estimado vs. cumplimiento de banda óptima y consumo hídrico del período
+          </p>
+        </div>
+        <div className="print-table-wrapper mt-4 overflow-x-auto">
+          <table className="w-full border-collapse text-left text-sm">
+            <thead>
+              <tr className="bg-slate-50/70 text-[11px] font-semibold tracking-wider text-slate-400 uppercase">
+                <th className="px-4 py-3">Cultivo / Instalación</th>
+                <th className="px-4 py-3">Avance del ciclo</th>
+                <th className="px-4 py-3">Ventana estimada de cosecha</th>
+                <th className="px-4 py-3 text-right">% Banda óptima</th>
+                <th className="px-4 py-3 text-right">Consumo hídrico</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {planVsRealRows.length === 0 ? (
+                <tr>
+                  <td colSpan={5} className="px-4 py-6 text-center text-sm text-slate-500">
+                    No hay cultivos activos o en cosecha en el alcance seleccionado.
+                  </td>
+                </tr>
+              ) : (
+                planVsRealRows.map((row) => (
+                  <tr key={row.id} className="hover:bg-slate-50/70">
+                    <td className="px-4 py-3">
+                      <p className="font-semibold text-slate-900">
+                        {row.nombre_planta}{' '}
+                        <span className="font-normal text-slate-500 tabular-nums">
+                          ({row.id_cultivo})
+                        </span>
+                      </p>
+                      <p className="text-xs text-slate-500 tabular-nums">
+                        {row.instalacionLabel} · Siembra: {row.fecha_siembra}
+                      </p>
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-3 tabular-nums">
+                      <span
+                        className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                          row.isNearHarvest
+                            ? 'bg-[#E2EFE6] text-[#1B432C]'
+                            : 'bg-[#F4F6F5] text-slate-700'
+                        }`}
+                      >
+                        {row.progressLabel}
+                      </span>
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-3 text-xs text-slate-600 tabular-nums">
+                      <p>{row.harvestLabel}</p>
+                      {row.countdownStatus !== 'unknown' && (
+                        <p
+                          className={`mt-0.5 font-semibold ${
+                            row.countdownStatus === 'in_window'
+                              ? 'text-[#1B432C]'
+                              : row.countdownStatus === 'overdue'
+                                ? 'text-[#5C3419]'
+                                : 'text-slate-500'
+                          }`}
+                        >
+                          {row.countdownLabel}
+                        </p>
+                      )}
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-3 text-right font-semibold text-slate-900 tabular-nums">
+                      {row.compliancePct !== null ? `${row.compliancePct}%` : '—'}
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-3 text-right text-xs tabular-nums">
+                      <span
+                        className={
+                          row.hasWaterValue
+                            ? 'font-semibold text-slate-900'
+                            : 'text-slate-500'
+                        }
+                      >
+                        {row.waterStatusLabel}
+                      </span>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
 
       {/* 1. Resumen Operativo por Instalación */}
       <div className="print-break-inside-avoid rounded-3xl border-0 bg-white p-6 shadow-[0_2px_12px_rgba(15,23,42,0.03)]">
@@ -347,17 +962,21 @@ export default function ManagementReport({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {instalaciones.length === 0 ? (
+              {filteredInstalaciones.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="px-4 py-6 text-center text-sm text-slate-500">
                     No hay instalaciones registradas.
                   </td>
                 </tr>
               ) : (
-                instalaciones.map((inst) => {
-                  const cultCount = cultivos.filter((c) => c.id_sistema === inst.id_sistema).length;
-                  const senCount = sensores.filter((s) => s.id_sistema === inst.id_sistema).length;
-                  const lastMed = mediciones.find((m) => m.id_sistema === inst.id_sistema);
+                filteredInstalaciones.map((inst) => {
+                  const cultCount = filteredCultivos.filter((c) => c.id_sistema === inst.id_sistema).length;
+                  const senCount = filteredSensores.filter((s) => s.id_sistema === inst.id_sistema).length;
+                  const lastMed = filteredMediciones.find((m) => m.id_sistema === inst.id_sistema);
+                  const liveStatus = inferConnectionStatus(inst.ultima_comunicacion, {
+                    nowMs: clockTickMs,
+                    serverOffsetMs,
+                  });
                   return (
                     <tr key={inst.id} className="hover:bg-slate-50/70">
                       <td className="whitespace-nowrap px-4 py-3 font-sans font-medium text-slate-800 tabular-nums">
@@ -376,12 +995,12 @@ export default function ManagementReport({
                       <td className="whitespace-nowrap px-4 py-3">
                         <span
                           className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-medium ${
-                            inst.estado_conexion === 'En línea'
+                            liveStatus === 'En línea'
                               ? 'bg-[#E2EFE6] text-[#1B432C]'
                               : 'bg-[#F3E5D8] text-[#5C3419]'
                           }`}
                         >
-                          {inst.estado_conexion}
+                          {liveStatus}
                         </span>
                       </td>
                       <td className="whitespace-nowrap px-4 py-3 text-right text-xs text-slate-600 tabular-nums">
@@ -407,37 +1026,62 @@ export default function ManagementReport({
               <tr className="bg-slate-50/70 text-[11px] font-semibold tracking-wider text-slate-400 uppercase">
                 <th className="px-4 py-3">Variable</th>
                 <th className="px-4 py-3">Unidad</th>
-                <th className="px-4 py-3 text-right">Lecturas</th>
-                <th className="px-4 py-3 text-right">Mínimo</th>
-                <th className="px-4 py-3 text-right">Máximo</th>
-                <th className="px-4 py-3 text-right">Promedio</th>
-                <th className="px-4 py-3 text-right">Fuera de rango</th>
+                <th className="px-4 py-3 text-right">Lecturas válidas</th>
+                <th className="px-4 py-3 text-right">Mín / Máx</th>
+                <th className="px-4 py-3 text-right">Mediana (p50) / Ref.</th>
+                <th className="px-4 py-3 text-right">% En rango (SLA)</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {variableStats.map((row) => (
-                <tr key={row.variable} className="hover:bg-slate-50/70">
-                  <td className="px-4 py-3 font-medium text-slate-900">
-                    {formatVariableLabel(row.variable)}
-                  </td>
-                  <td className="px-4 py-3 text-slate-600">{row.unidad}</td>
-                  <td className="px-4 py-3 text-right text-slate-700 tabular-nums">{row.total}</td>
-                  <td className="px-4 py-3 text-right text-slate-700 tabular-nums">{row.min}</td>
-                  <td className="px-4 py-3 text-right text-slate-700 tabular-nums">{row.max}</td>
-                  <td className="px-4 py-3 text-right font-semibold text-slate-900 tabular-nums">
-                    {row.promedio}
-                  </td>
-                  <td className="px-4 py-3 text-right tabular-nums">
-                    {row.fueraUmbral > 0 ? (
-                      <span className="inline-flex rounded-full bg-[#F3E5D8] px-2.5 py-0.5 text-xs font-semibold text-[#5C3419]">
-                        {row.fueraUmbral}
+              {variableStats.map((row) => {
+                const unitText = formatUnit(row.unidad || UNIDAD_POR_VARIABLE[row.tipo_variable]);
+                const slaBadgeClass =
+                  row.porcentajeEnRango === null
+                    ? 'bg-[#F4F6F5] text-slate-500'
+                    : row.porcentajeEnRango >= 90
+                      ? 'bg-[#E2EFE6] text-[#1B432C]'
+                      : row.porcentajeEnRango >= 70
+                        ? 'bg-[#F3E5D8] text-[#5C3419]'
+                        : 'bg-[#FAD5CE] text-[#5C1D16]';
+
+                return (
+                  <tr key={row.tipo_variable} className="hover:bg-slate-50/70">
+                    <td className="px-4 py-3 font-medium text-slate-900">
+                      {formatVariableLabel(row.tipo_variable)}
+                    </td>
+                    <td className="px-4 py-3 text-slate-600">{unitText}</td>
+                    <td className="px-4 py-3 text-right text-slate-700 tabular-nums">
+                      <span className="font-semibold text-slate-900">{row.lecturasValidas}</span>
+                      {row.posiblesFallasSensor > 0 && (
+                        <p className="mt-0.5 text-[11px] font-medium text-[#9E2A2B]">
+                          +{row.posiblesFallasSensor}{' '}
+                          {row.posiblesFallasSensor === 1 ? 'falla excluida' : 'fallas excluidas'}
+                        </p>
+                      )}
+                    </td>
+                    <td className="px-4 py-3 text-right text-slate-700 tabular-nums">
+                      {row.min !== null && row.max !== null ? `${row.min} – ${row.max}` : '—'}
+                    </td>
+                    <td className="px-4 py-3 text-right tabular-nums">
+                      <span className="font-semibold text-slate-900">
+                        {row.p50 !== null ? row.p50 : '—'}
                       </span>
-                    ) : (
-                      <span className="text-slate-400">0</span>
-                    )}
-                  </td>
-                </tr>
-              ))}
+                      {row.promedio !== null && row.p95 !== null && (
+                        <p className="mt-0.5 text-[11px] text-slate-500">
+                          Prom: {row.promedio} · p95: {row.p95}
+                        </p>
+                      )}
+                    </td>
+                    <td className="px-4 py-3 text-right tabular-nums">
+                      <span
+                        className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-semibold ${slaBadgeClass}`}
+                      >
+                        {row.porcentajeEnRango !== null ? `${row.porcentajeEnRango}%` : '—'}
+                      </span>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -477,7 +1121,7 @@ export default function ManagementReport({
 
         {/* Atención Prioritaria en Cultivos */}
         {(() => {
-          const activeAlerts = alertas.filter((a) => a.estado === 'Activa');
+          const activeAlerts = filteredAlertas.filter((a) => a.estado === 'Activa');
           if (activeAlerts.length === 0) {
             return (
               <div className="mt-4 flex items-center gap-2.5 rounded-2xl bg-[#E2EFE6]/60 px-4 py-3 text-xs font-medium text-[#1B432C]">
@@ -517,15 +1161,15 @@ export default function ManagementReport({
               </h4>
               <div className="space-y-2.5">
                 {groupedAlerts.map(({ latest, count, values }) => {
-                  const inst = instalaciones.find((i) => i.id_sistema === latest.id_sistema);
+                  const inst = filteredInstalaciones.find((i) => i.id_sistema === latest.id_sistema);
                   const instName = inst?.nombre ?? latest.id_sistema;
-                  const sensorObj = sensores.find((s) => s.id_sensor === latest.id_sensor);
+                  const sensorObj = filteredSensores.find((s) => s.id_sensor === latest.id_sensor);
                   const rawUnit =
                     sensorObj?.unidad ??
                     UNIDAD_POR_VARIABLE[latest.tipo_variable as TipoVariable] ??
                     '';
                   const unit = formatUnit(rawUnit);
-                  const exposedCrops = cultivos
+                  const exposedCrops = filteredCultivos
                     .filter((c) => c.id_sistema === latest.id_sistema && c.estado === 'Activo')
                     .map((c) => c.nombre_planta);
                   const distinctValues = new Set(values.map((v) => v.toFixed(1)));
@@ -623,6 +1267,220 @@ export default function ManagementReport({
             ))}
           </div>
         )}
+      </div>
+
+      {/* 5. Cumplimiento de Banda Óptima (Time in Range 100%) */}
+      <div className="print-break-inside-avoid rounded-3xl border-0 bg-white p-6 shadow-[0_2px_12px_rgba(15,23,42,0.03)]">
+        <h3 className="text-base font-semibold text-slate-900">
+          5. Cumplimiento de Banda Óptima (Time in Range 100%)
+        </h3>
+        <p className="mt-1 text-xs text-slate-500">
+          Porcentaje de lecturas dentro vs. fuera de rango por instalación
+        </p>
+        <div className="mt-4 h-[280px] w-full">
+          <ResponsiveContainer width="100%" height="100%">
+            <BarChart
+              data={complianceRows
+                .filter((r) => r.compliancePct !== null)
+                .map((r) => ({
+                  sistema: `${r.id_sistema} (n=${r.n})`,
+                  dentro: r.compliancePct ?? 0,
+                  fuera: r.outOfRangePct ?? 0,
+                }))}
+            >
+              <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
+              <XAxis dataKey="sistema" tick={{ fontSize: 11, fill: '#475569' }} />
+              <YAxis domain={[0, 100]} unit="%" tick={{ fontSize: 11, fill: '#475569' }} />
+              <Tooltip />
+              <Legend wrapperStyle={{ fontSize: 11 }} />
+              <Bar
+                dataKey="dentro"
+                stackId="tir"
+                name="% Dentro de rango"
+                fill="#00753A"
+                isAnimationActive={false}
+              />
+              <Bar
+                dataKey="fuera"
+                stackId="tir"
+                name="% Fuera de rango"
+                fill="#9E2A2B"
+                radius={[6, 6, 0, 0]}
+                isAnimationActive={false}
+              />
+            </BarChart>
+          </ResponsiveContainer>
+        </div>
+      </div>
+
+      {/* 6. Salud Operativa de Alertas y MTTR */}
+      <div className="print-break-inside-avoid rounded-3xl border-0 bg-white p-6 shadow-[0_2px_12px_rgba(15,23,42,0.03)]">
+        <h3 className="text-base font-semibold text-slate-900">
+          6. Salud Operativa de Alertas y MTTR (n = {mttrStats.n} resueltas)
+        </h3>
+
+        <div className="mt-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <div className="rounded-2xl bg-[#F4F6F5] p-4">
+            <p className="text-xs font-medium text-slate-500">Distribución Criticidad</p>
+            <p className="mt-1 text-base font-bold text-slate-900 tabular-nums">
+              {alertHealthSummary.criticas} Críticas · {alertHealthSummary.advertencias} Adv.
+            </p>
+            <p className="mt-0.5 text-[11px] text-slate-500 tabular-nums">
+              {alertHealthSummary.activas} activas · {alertHealthSummary.resueltas} resueltas
+            </p>
+          </div>
+
+          <div className="rounded-2xl bg-[#E2EFE6] p-4">
+            <p className="text-xs font-medium text-[#1B432C]/80">MTTR Promedio</p>
+            <p className="mt-1 text-xl font-bold text-[#1B432C] tabular-nums">
+              {mttrStats.averageMin !== null ? `${mttrStats.averageMin} min` : 'Sin datos'}
+            </p>
+          </div>
+
+          <div className="rounded-2xl bg-[#DCE7E1] p-4">
+            <p className="text-xs font-medium text-[#1D3B2C]/80">MTTR Mediana</p>
+            <p className="mt-1 text-xl font-bold text-[#1D3B2C] tabular-nums">
+              {mttrStats.medianMin !== null ? `${mttrStats.medianMin} min` : 'Sin datos'}
+            </p>
+          </div>
+
+          <div className="rounded-2xl bg-[#F3E5D8] p-4">
+            <p className="text-xs font-medium text-[#5C3419]/80">MTTR Percentil 90 (p90)</p>
+            <p className="mt-1 text-base font-bold text-[#5C3419] tabular-nums">
+              {mttrStats.p90Min !== null
+                ? `${mttrStats.p90Min} min`
+                : `Datos insuficientes (n = ${mttrStats.n})`}
+            </p>
+          </div>
+        </div>
+
+        <div className="mt-5 h-[260px] w-full">
+          <ResponsiveContainer width="100%" height="100%">
+            <BarChart data={rootCauseData}>
+              <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
+              <XAxis dataKey="causa" tick={{ fontSize: 11, fill: '#475569' }} />
+              <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: '#475569' }} />
+              <Tooltip />
+              <Bar
+                dataKey="total"
+                name="Alertas resueltas"
+                fill="#1B432C"
+                radius={[8, 8, 0, 0]}
+                isAnimationActive={false}
+              />
+            </BarChart>
+          </ResponsiveContainer>
+        </div>
+
+        {/* Desglose de MTTR por Causa Raíz */}
+        <div className="mt-6">
+          <h4 className="text-xs font-semibold tracking-wider text-slate-500 uppercase">
+            Desglose de MTTR por Causa Raíz (ordenado por promedio descendente)
+          </h4>
+          <div className="print-table-wrapper mt-3 overflow-x-auto">
+            <table className="w-full border-collapse text-left text-xs">
+              <thead>
+                <tr className="bg-slate-50/70 text-[11px] font-semibold tracking-wider text-slate-400 uppercase">
+                  <th className="px-4 py-2.5">Causa raíz</th>
+                  <th className="px-4 py-2.5 text-right">Alertas resueltas</th>
+                  <th className="px-4 py-2.5 text-right">Mediana</th>
+                  <th className="px-4 py-2.5 text-right">Promedio</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {mttrByRootCause.length === 0 ? (
+                  <tr>
+                    <td colSpan={4} className="px-4 py-5 text-center text-slate-500">
+                      No hay alertas resueltas en el período filtrado para calcular MTTR por causa raíz.
+                    </td>
+                  </tr>
+                ) : (
+                  mttrByRootCause.map((row) => (
+                    <tr key={row.causaRaiz} className="hover:bg-slate-50/70">
+                      <td className="px-4 py-2.5 font-medium text-slate-900">{row.causaRaiz}</td>
+                      <td className="px-4 py-2.5 text-right text-slate-700 tabular-nums">
+                        {row.count}
+                      </td>
+                      <td className="px-4 py-2.5 text-right text-slate-700 tabular-nums">
+                        {row.medianMinutes} min
+                      </td>
+                      <td className="px-4 py-2.5 text-right font-semibold text-[#1B432C] tabular-nums">
+                        {row.avgMinutes} min
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      {/* 7. Tabla de Trazabilidad de Alertas Resueltas */}
+      <div className="print-break-inside-avoid rounded-3xl border-0 bg-white p-6 shadow-[0_2px_12px_rgba(15,23,42,0.03)] print:mb-0">
+        <h3 className="text-base font-semibold text-slate-900">
+          7. Trazabilidad de Alertas Resueltas ({resolvedAlertsTrace.length})
+        </h3>
+        <div className="print-table-wrapper mt-4 overflow-x-auto">
+          <table className="w-full border-collapse text-left text-xs">
+            <thead>
+              <tr className="bg-slate-50/70 text-[11px] font-semibold tracking-wider text-slate-400 uppercase">
+                <th className="px-3 py-2.5">Instalación</th>
+                <th className="px-3 py-2.5">Variable</th>
+                <th className="px-3 py-2.5">Criticidad</th>
+                <th className="px-3 py-2.5">Causa raíz</th>
+                <th className="px-3 py-2.5">Responsable</th>
+                <th className="px-3 py-2.5">Resuelta en</th>
+                <th className="px-3 py-2.5 text-right">Respuesta</th>
+                <th className="px-3 py-2.5">Acción correctiva</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {resolvedAlertsTrace.length === 0 ? (
+                <tr>
+                  <td colSpan={8} className="px-3 py-6 text-center text-slate-500">
+                    No hay alertas resueltas con trazabilidad registrada.
+                  </td>
+                </tr>
+              ) : (
+                resolvedAlertsTrace.map((a) => {
+                  const startMs = Date.parse(a.timestamp);
+                  const endMs = a.resuelta_en ? Date.parse(a.resuelta_en) : Number.NaN;
+                  const diffMin =
+                    !Number.isNaN(startMs) && !Number.isNaN(endMs)
+                      ? `${Math.max(0, Number(((endMs - startMs) / 60_000).toFixed(1)))} min`
+                      : '—';
+                  return (
+                    <tr key={a.id}>
+                      <td className="whitespace-nowrap px-3 py-2.5 font-medium text-slate-900 tabular-nums">
+                        {a.id_sistema}
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2.5 text-slate-700">
+                        {formatVariableLabel(a.tipo_variable)}
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2.5 text-slate-700">{a.nivel}</td>
+                      <td className="whitespace-nowrap px-3 py-2.5 font-medium text-[#1B432C]">
+                        {a.causa_raiz ?? 'No registrada'}
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2.5 text-slate-700">
+                        {a.resuelta_por ?? '—'}
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2.5 text-slate-600 tabular-nums">
+                        {a.resuelta_en ? formatEditorialDateTime(a.resuelta_en) : '—'}
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2.5 text-right font-semibold text-slate-800 tabular-nums">
+                        {diffMin}
+                      </td>
+                      <td className="max-w-xs px-3 py-2.5 text-slate-600">
+                        {a.accion_correctiva ?? 'Sin detalle'}
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
       </div>
     </section>
   );

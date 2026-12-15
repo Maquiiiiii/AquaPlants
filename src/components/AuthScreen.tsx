@@ -7,28 +7,24 @@ import {
 } from 'react';
 import {
   ArrowRight,
-  Check,
-  ChevronDown,
-  ClipboardCheck,
   Clover,
   Eye,
   EyeOff,
   Flower2,
   Leaf,
   Loader2,
-  ShieldCheck,
   Sprout,
   TreePine,
   Trees,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { USER_ROLES, type UserRole } from '../types/auth';
 
-type AuthView = 'login' | 'register';
+type AuthView = 'login' | 'register' | 'reset';
 
 type FieldKey =
   | 'loginEmail'
   | 'loginPassword'
+  | 'resetEmail'
   | 'regNombre'
   | 'regEmail'
   | 'regPassword'
@@ -81,12 +77,6 @@ const BOTANICAL_ITEMS: BotanicalItem[] = Array.from({ length: 20 }, (_, i) => {
     iconIndex: i % BOTANICAL_ICONS.length,
   };
 });
-
-const ROLE_ICON_MAP: Record<UserRole, typeof Sprout> = {
-  'Encargado de cultivo': Sprout,
-  Supervisor: ClipboardCheck,
-  Administrador: ShieldCheck,
-};
 
 function getPasswordStrength(password: string): {
   level: 0 | 1 | 2 | 3 | 4;
@@ -147,6 +137,7 @@ export default function AuthScreen() {
     configError,
     login,
     register,
+    resetPassword,
     clearAuthError,
   } = useAuth();
 
@@ -163,18 +154,18 @@ export default function AuthScreen() {
   const [regEmail, setRegEmail] = useState('');
   const [regPassword, setRegPassword] = useState('');
   const [regConfirmPassword, setRegConfirmPassword] = useState('');
+  const [confirmPasswordTouched, setConfirmPasswordTouched] = useState(false);
   const [showRegPassword, setShowRegPassword] = useState(false);
   const [showRegConfirmPassword, setShowRegConfirmPassword] = useState(false);
-  const [regRol, setRegRol] = useState<UserRole>('Encargado de cultivo');
   const [regSubmitting, setRegSubmitting] = useState(false);
 
-  // Dropdown custom de rol
-  const [roleDropdownOpen, setRoleDropdownOpen] = useState(false);
-  const roleDropdownRef = useRef<HTMLDivElement | null>(null);
+  // Estado Recuperación de contraseña
+  const [resetEmail, setResetEmail] = useState('');
+  const [resetSubmitting, setResetSubmitting] = useState(false);
+  const [resetCooldown, setResetCooldown] = useState(0);
 
-  // Errores por campo y disparo de animación shake
+  // Errores por campo
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
-  const [shakeTrigger, setShakeTrigger] = useState(0);
 
   const [uiMessage, setUiMessage] = useState<string | null>(null);
 
@@ -194,32 +185,14 @@ export default function AuthScreen() {
     }))
   );
 
-  // Cierre del dropdown custom al hacer clic fuera o presionar Escape
+  // Cooldown de reenvío para recuperación de contraseña
   useEffect(() => {
-    if (!roleDropdownOpen) return;
-
-    const handleMouseDown = (event: MouseEvent) => {
-      if (
-        roleDropdownRef.current &&
-        !roleDropdownRef.current.contains(event.target as Node)
-      ) {
-        setRoleDropdownOpen(false);
-      }
-    };
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setRoleDropdownOpen(false);
-      }
-    };
-
-    document.addEventListener('mousedown', handleMouseDown);
-    document.addEventListener('keydown', handleKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', handleMouseDown);
-      document.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [roleDropdownOpen]);
+    if (resetCooldown <= 0) return;
+    const timer = window.setInterval(() => {
+      setResetCooldown((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [resetCooldown]);
 
   // Marcar campos en rojo con temblor ante error de Firebase Authentication
   useEffect(() => {
@@ -230,13 +203,11 @@ export default function AuthScreen() {
         loginEmail: prev.loginEmail ?? 'Verifica tus credenciales',
         loginPassword: prev.loginPassword ?? 'Verifica tus credenciales',
       }));
-      setShakeTrigger((c) => c + 1);
     } else {
       setFieldErrors((prev) => ({
         ...prev,
         regEmail: prev.regEmail ?? 'Revisa el correo ingresado',
       }));
-      setShakeTrigger((c) => c + 1);
     }
   }, [authError, view]);
 
@@ -343,8 +314,34 @@ export default function AuthScreen() {
     clearAuthError();
     setUiMessage(null);
     setFieldErrors({});
-    setRoleDropdownOpen(false);
+    if (nextView === 'reset' && loginEmail.trim().length > 0 && !resetEmail) {
+      setResetEmail(loginEmail.trim());
+    }
     setView(nextView);
+  };
+
+  const handleResetSubmit = async (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    clearAuthError();
+    setUiMessage(null);
+
+    const emailErr = validateEmail(resetEmail);
+    if (emailErr) {
+      setFieldErrors({ resetEmail: emailErr });
+      return;
+    }
+
+    setFieldErrors({});
+    setResetSubmitting(true);
+    try {
+      await resetPassword(resetEmail.trim());
+      setUiMessage(
+        'Si el correo está registrado, recibirás un enlace para restablecer tu contraseña.',
+      );
+      setResetCooldown(30);
+    } finally {
+      setResetSubmitting(false);
+    }
   };
 
   const handleLoginSubmit = async (e: FormEvent<HTMLFormElement>) => {
@@ -360,7 +357,6 @@ export default function AuthScreen() {
         ...(emailErr ? { loginEmail: emailErr } : {}),
         ...(passwordErr ? { loginPassword: passwordErr } : {}),
       });
-      setShakeTrigger((c) => c + 1);
       return;
     }
 
@@ -383,6 +379,8 @@ export default function AuthScreen() {
     const passwordErr = validatePassword(regPassword);
     const confirmErr = validateConfirmPassword(regPassword, regConfirmPassword);
 
+    setConfirmPasswordTouched(true);
+
     if (nombreErr || emailErr || passwordErr || confirmErr) {
       setFieldErrors({
         ...(nombreErr ? { regNombre: nombreErr } : {}),
@@ -390,19 +388,19 @@ export default function AuthScreen() {
         ...(passwordErr ? { regPassword: passwordErr } : {}),
         ...(confirmErr ? { regConfirmPassword: confirmErr } : {}),
       });
-      setShakeTrigger((c) => c + 1);
       return;
     }
 
     setFieldErrors({});
     setRegSubmitting(true);
     try {
-      await register(regNombre.trim(), regEmail.trim(), regPassword, regRol);
+      await register(regNombre.trim(), regEmail.trim(), regPassword);
       setUiMessage('Cuenta creada correctamente. Sesión iniciada.');
       setRegNombre('');
       setRegEmail('');
       setRegPassword('');
       setRegConfirmPassword('');
+      setConfirmPasswordTouched(false);
     } finally {
       setRegSubmitting(false);
     }
@@ -416,7 +414,6 @@ export default function AuthScreen() {
     }`;
 
   const passwordStrength = getPasswordStrength(regPassword);
-  const SelectedRoleIcon = ROLE_ICON_MAP[regRol];
 
   return (
     <main className="m-0 grid h-screen w-screen grid-cols-1 overflow-hidden rounded-none bg-white p-0 text-slate-900 lg:grid-cols-2">
@@ -493,7 +490,7 @@ export default function AuthScreen() {
           {!isConfigured && configError && (
             <section
               aria-live="polite"
-              className="mb-4 rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900"
+              className="mb-4 rounded-lg bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900"
             >
               <p className="font-semibold">Configuración de entorno pendiente</p>
               <p role="alert" className="mt-0.5">
@@ -507,13 +504,13 @@ export default function AuthScreen() {
               {authError && (
                 <p
                   role="alert"
-                  className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700"
+                  className="rounded-lg bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700"
                 >
                   {authError}
                 </p>
               )}
               {uiMessage && (
-                <p className="rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-emerald-800">
+                <p className="rounded-lg bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-emerald-800">
                   {uiMessage}
                 </p>
               )}
@@ -546,7 +543,6 @@ export default function AuthScreen() {
                     Correo electrónico
                   </label>
                   <div
-                    key={`login-email-${fieldErrors.loginEmail ? shakeTrigger : 0}`}
                     className={fieldErrors.loginEmail ? 'animate-input-shake' : ''}
                   >
                     <input
@@ -585,14 +581,22 @@ export default function AuthScreen() {
                   className="auth-stagger-rise"
                   style={{ animationDelay: '90ms' }}
                 >
-                  <label
-                    htmlFor="login-password"
-                    className="mb-2 block text-xs font-semibold text-slate-700"
-                  >
-                    Contraseña
-                  </label>
+                  <div className="mb-2 flex items-center justify-between gap-2">
+                    <label
+                      htmlFor="login-password"
+                      className="block text-xs font-semibold text-slate-700"
+                    >
+                      Contraseña
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => switchView('reset')}
+                      className="text-xs font-semibold text-[#00753A] hover:underline"
+                    >
+                      ¿Olvidaste tu contraseña?
+                    </button>
+                  </div>
                   <div
-                    key={`login-pass-${fieldErrors.loginPassword ? shakeTrigger : 0}`}
                     className={`relative ${
                       fieldErrors.loginPassword ? 'animate-input-shake' : ''
                     }`}
@@ -688,6 +692,105 @@ export default function AuthScreen() {
                 </button>
               </p>
             </div>
+          ) : view === 'reset' ? (
+            <div key="reset-view">
+              <header
+                className="auth-stagger-rise mb-8"
+                style={{ animationDelay: '0ms' }}
+              >
+                <h1 className="text-2xl font-bold tracking-tight text-slate-900 sm:text-[28px]">
+                  Recuperar Contraseña
+                </h1>
+                <p className="mt-2 text-sm text-slate-500">
+                  Ingresa tu correo para recibir instrucciones de restablecimiento.
+                </p>
+              </header>
+
+              <form noValidate onSubmit={handleResetSubmit} className="space-y-5">
+                <div
+                  className="auth-stagger-rise"
+                  style={{ animationDelay: '45ms' }}
+                >
+                  <label
+                    htmlFor="reset-email"
+                    className="mb-2 block text-xs font-semibold text-slate-700"
+                  >
+                    Correo electrónico
+                  </label>
+                  <div
+                    className={fieldErrors.resetEmail ? 'animate-input-shake' : ''}
+                  >
+                    <input
+                      id="reset-email"
+                      name="email"
+                      type="email"
+                      value={resetEmail}
+                      onChange={(e) => {
+                        setResetEmail(e.target.value);
+                        clearFieldError('resetEmail');
+                      }}
+                      onBlur={() => {
+                        if (resetEmail.trim().length > 0) {
+                          const err = validateEmail(resetEmail);
+                          if (err) {
+                            setFieldErrors((prev) => ({
+                              ...prev,
+                              resetEmail: err,
+                            }));
+                          }
+                        }
+                      }}
+                      autoComplete="email"
+                      placeholder="operador@aquaplants.cl"
+                      className={getInputClassName(Boolean(fieldErrors.resetEmail))}
+                    />
+                  </div>
+                  {fieldErrors.resetEmail && (
+                    <p className="mt-1.5 text-xs text-red-600">
+                      {fieldErrors.resetEmail}
+                    </p>
+                  )}
+                </div>
+
+                <div
+                  className="auth-stagger-rise"
+                  style={{ animationDelay: '100ms' }}
+                >
+                  <button
+                    type="submit"
+                    disabled={resetSubmitting || resetCooldown > 0 || !isConfigured}
+                    className="group relative mt-4 flex w-full items-center justify-center gap-2 overflow-hidden rounded-lg bg-gradient-to-r from-[#F7C224] via-[#EEAD0E] to-[#E29C06] py-3.5 text-sm font-semibold leading-none text-slate-950 shadow-[0_8px_20px_-4px_rgba(230,166,8,0.42),inset_0_1px_0_rgba(255,255,255,0.5)] transition-all duration-200 hover:-translate-y-0.5 hover:brightness-[1.03] active:translate-y-0 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <span className="relative z-10">
+                      {resetSubmitting
+                        ? 'Enviando enlace...'
+                        : resetCooldown > 0
+                          ? `Reenviar disponible en ${resetCooldown} s`
+                          : 'Enviar enlace de recuperación'}
+                    </span>
+                    {resetSubmitting ? (
+                      <Loader2 className="relative z-10 h-4 w-4 shrink-0 animate-spin" />
+                    ) : (
+                      <ArrowRight className="relative z-10 h-4 w-4 shrink-0 translate-y-[0.5px]" />
+                    )}
+                  </button>
+                </div>
+              </form>
+
+              <p
+                className="auth-stagger-rise mt-7 text-center text-sm text-slate-600"
+                style={{ animationDelay: '140ms' }}
+              >
+                ¿Recordaste tu contraseña?{' '}
+                <button
+                  type="button"
+                  onClick={() => switchView('login')}
+                  className="font-semibold text-[#00753A] hover:underline"
+                >
+                  Volver a Iniciar Sesión
+                </button>
+              </p>
+            </div>
           ) : (
             <div key="register-view">
               <header
@@ -714,7 +817,6 @@ export default function AuthScreen() {
                     Nombre completo
                   </label>
                   <div
-                    key={`reg-nombre-${fieldErrors.regNombre ? shakeTrigger : 0}`}
                     className={fieldErrors.regNombre ? 'animate-input-shake' : ''}
                   >
                     <input
@@ -760,7 +862,6 @@ export default function AuthScreen() {
                     Correo electrónico
                   </label>
                   <div
-                    key={`reg-email-${fieldErrors.regEmail ? shakeTrigger : 0}`}
                     className={fieldErrors.regEmail ? 'animate-input-shake' : ''}
                   >
                     <input
@@ -809,7 +910,6 @@ export default function AuthScreen() {
                         Contraseña
                       </label>
                       <div
-                        key={`reg-pass-${fieldErrors.regPassword ? shakeTrigger : 0}`}
                         className={`relative ${
                           fieldErrors.regPassword ? 'animate-input-shake' : ''
                         }`}
@@ -825,7 +925,7 @@ export default function AuthScreen() {
                             clearFieldError('regPassword');
                             if (!regConfirmPassword || nextPass === regConfirmPassword) {
                               clearFieldError('regConfirmPassword');
-                            } else if (fieldErrors.regConfirmPassword) {
+                            } else if (confirmPasswordTouched || fieldErrors.regConfirmPassword) {
                               setFieldErrors((prev) => ({
                                 ...prev,
                                 regConfirmPassword: 'Las contraseñas no coinciden',
@@ -883,7 +983,6 @@ export default function AuthScreen() {
                         Repetir contraseña
                       </label>
                       <div
-                        key={`reg-confirm-${fieldErrors.regConfirmPassword ? shakeTrigger : 0}`}
                         className={`relative ${
                           fieldErrors.regConfirmPassword
                             ? 'animate-input-shake'
@@ -900,7 +999,7 @@ export default function AuthScreen() {
                             setRegConfirmPassword(nextConfirm);
                             if (!nextConfirm || regPassword === nextConfirm) {
                               clearFieldError('regConfirmPassword');
-                            } else {
+                            } else if (confirmPasswordTouched) {
                               setFieldErrors((prev) => ({
                                 ...prev,
                                 regConfirmPassword: 'Las contraseñas no coinciden',
@@ -908,6 +1007,7 @@ export default function AuthScreen() {
                             }
                           }}
                           onBlur={() => {
+                            setConfirmPasswordTouched(true);
                             if (regConfirmPassword.length > 0) {
                               const err = validateConfirmPassword(
                                 regPassword,
@@ -985,76 +1085,19 @@ export default function AuthScreen() {
                   </div>
                 </div>
 
-                {/* Dropdown custom accesible para Perfil de usuario */}
+                {/* Aviso de rol asignado por defecto (principio de mínimo privilegio) */}
                 <div
-                  ref={roleDropdownRef}
-                  className="auth-stagger-rise relative z-50"
+                  className="auth-stagger-rise rounded-xl bg-emerald-50/70 px-4 py-3 text-xs text-slate-700"
                   style={{ animationDelay: '180ms' }}
                 >
-                  <label
-                    id="reg-rol-label"
-                    className="mb-2 block text-xs font-semibold text-slate-700"
-                  >
-                    Perfil de usuario
-                  </label>
-                  <button
-                    type="button"
-                    role="combobox"
-                    aria-labelledby="reg-rol-label"
-                    aria-expanded={roleDropdownOpen}
-                    aria-haspopup="listbox"
-                    onClick={() => setRoleDropdownOpen((prev) => !prev)}
-                    className={`flex w-full items-center justify-between rounded-xl border bg-white px-4 py-3.5 text-left text-sm text-slate-900 transition-all duration-200 focus:outline-none ${
-                      roleDropdownOpen
-                        ? 'border-[#00753A] ring-4 ring-[#00753A]/12'
-                        : 'border-slate-200 hover:border-slate-300 focus:border-[#00753A] focus:ring-4 focus:ring-[#00753A]/12'
-                    }`}
-                  >
-                    <span className="flex items-center gap-2.5">
-                      <SelectedRoleIcon className="h-4 w-4 text-[#00753A]" />
-                      <span>{regRol}</span>
-                    </span>
-                    <ChevronDown
-                      className={`h-4 w-4 text-slate-400 transition-transform duration-200 ${
-                        roleDropdownOpen ? 'rotate-180' : ''
-                      }`}
-                    />
-                  </button>
-
-                  {roleDropdownOpen && (
-                    <ul
-                      role="listbox"
-                      aria-labelledby="reg-rol-label"
-                      className="auth-stagger-rise absolute bottom-full left-0 right-0 z-50 mb-2 origin-bottom rounded-2xl border border-slate-100 bg-white p-1.5 shadow-[0_14px_34px_-8px_rgba(15,23,42,0.14)]"
-                    >
-                      {USER_ROLES.map((role) => {
-                        const RoleIcon = ROLE_ICON_MAP[role];
-                        const isSelected = role === regRol;
-                        return (
-                          <li key={role} role="option" aria-selected={isSelected}>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setRegRol(role);
-                                setRoleDropdownOpen(false);
-                              }}
-                              className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-sm transition-colors ${
-                                isSelected
-                                  ? 'bg-[#00753A]/10 font-medium text-[#00753A]'
-                                  : 'text-slate-700 hover:bg-slate-50'
-                              }`}
-                            >
-                              <RoleIcon className="h-4 w-4 shrink-0" />
-                              <span>{role}</span>
-                              {isSelected && (
-                                <Check className="ml-auto h-4 w-4 text-[#00753A]" />
-                              )}
-                            </button>
-                          </li>
-                        );
-                      })}
-                    </ul>
-                  )}
+                  <p className="flex items-center gap-2 font-semibold text-[#00753A]">
+                    <Sprout className="h-4 w-4 shrink-0" />
+                    Rol inicial: Encargado de cultivo
+                  </p>
+                  <p className="mt-1 text-slate-600">
+                    Por seguridad, las cuentas nuevas inician con privilegios operativos básicos. La
+                    asignación de roles superiores requiere autorización de un Administrador.
+                  </p>
                 </div>
 
                 <div

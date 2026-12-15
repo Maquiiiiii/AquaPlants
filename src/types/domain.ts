@@ -9,6 +9,9 @@ export const TIPOS_VARIABLE = [
   'nutrientes',
   'consumo_hidrico',
   'fotoperiodo',
+  'temperatura',
+  'humedad',
+  'nivel_reservorio',
 ] as const;
 export type TipoVariable = (typeof TIPOS_VARIABLE)[number];
 
@@ -20,6 +23,9 @@ export const UNIDAD_POR_VARIABLE: Record<TipoVariable, string> = {
   nutrientes: 'ppm',
   consumo_hidrico: 'L',
   fotoperiodo: 'horas',
+  temperatura: '°C',
+  humedad: '%',
+  nivel_reservorio: '%',
 };
 
 export interface Instalacion {
@@ -89,6 +95,16 @@ export type NivelAlerta = (typeof NIVELES_ALERTA)[number];
 export const ESTADOS_ALERTA = ['Activa', 'Resuelta'] as const;
 export type EstadoAlerta = (typeof ESTADOS_ALERTA)[number];
 
+export const CAUSAS_RAIZ_ALERTA = [
+  'Obstrucción',
+  'Fuga',
+  'Sensor descalibrado',
+  'Falla eléctrica',
+  'Error de dosificación',
+  'Otro',
+] as const;
+export type CausaRaizAlerta = (typeof CAUSAS_RAIZ_ALERTA)[number];
+
 export interface Medicion {
   id: string;
   id_sistema: string;
@@ -114,6 +130,11 @@ export interface Alerta {
   nivel: NivelAlerta;
   estado: EstadoAlerta;
   timestamp: string;
+  causa_raiz?: CausaRaizAlerta;
+  resuelta_por?: string;
+  resuelta_por_uid?: string;
+  resuelta_en?: string;
+  accion_correctiva?: string;
 }
 
 export interface StressTestResult {

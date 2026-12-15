@@ -11,6 +11,7 @@ import {
 import {
   createUserWithEmailAndPassword,
   onAuthStateChanged,
+  sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signOut,
   type User,
@@ -18,12 +19,29 @@ import {
 import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { auth, db, firebaseInitError, isFirebaseConfigured } from '../firebase/config';
 import { logAuditEvent } from '../security/auditService';
-import { sanitizeInput } from '../security/cryptoService';
+import {
+  checkAccountLoginStatus,
+  reportAccountLoginFailure,
+  reportAccountLoginSuccess,
+  sanitizeInput,
+} from '../security/cryptoService';
 import { USER_ROLES, type UserProfile, type UserRole } from '../types/auth';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const MIN_PASSWORD_LENGTH = 8;
 const SESSION_PROFILE_KEY = 'aquaplants_auth_profile';
+
+function normalizeStringList(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const unique = new Set<string>();
+  for (const item of value) {
+    if (typeof item === 'string') {
+      const clean = sanitizeInput(item);
+      if (clean.length > 0) unique.add(clean);
+    }
+  }
+  return Array.from(unique);
+}
 
 function readCachedProfile(): UserProfile | null {
   try {
@@ -41,6 +59,8 @@ function readCachedProfile(): UserProfile | null {
       email: sanitizeInput(parsed.email),
       rol,
       fecha_creacion: String(parsed.fecha_creacion ?? ''),
+      instalaciones_asignadas: normalizeStringList(parsed.instalaciones_asignadas),
+      cultivos_asignados: normalizeStringList(parsed.cultivos_asignados),
     };
   } catch {
     return null;
@@ -73,10 +93,19 @@ interface AuthContextValue {
     nombre: string,
     email: string,
     password: string,
-    rol: UserRole,
   ) => Promise<void>;
+  resetPassword: (email: string) => Promise<void>;
   logout: () => Promise<void>;
   clearAuthError: () => void;
+}
+
+function formatRemainingLockout(seconds: number): string {
+  if (seconds < 60) {
+    return `${seconds} s`;
+  }
+  const mins = Math.floor(seconds / 60);
+  const secs = seconds % 60;
+  return secs > 0 ? `${mins} min ${secs} s` : `${mins} min`;
 }
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
@@ -150,6 +179,8 @@ async function fetchUserProfile(uid: string): Promise<UserProfile | null> {
     email: sanitizeInput(String(data.email ?? '')),
     rol,
     fecha_creacion: String(data.fecha_creacion ?? ''),
+    instalaciones_asignadas: normalizeStringList(data.instalaciones_asignadas),
+    cultivos_asignados: normalizeStringList(data.cultivos_asignados),
   };
 }
 
@@ -251,9 +282,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
 
     try {
+      const preCheck = await checkAccountLoginStatus(cleanEmail);
+      if (preCheck?.locked) {
+        const lockMsg = `Cuenta bloqueada temporalmente por múltiples intentos fallidos. Intenta nuevamente en ${formatRemainingLockout(preCheck.remainingSeconds)}.`;
+        setAuthError(lockMsg);
+        throw new Error(lockMsg);
+      }
+
       const credential = await signInWithEmailAndPassword(auth, cleanEmail, password);
       const userProfile = await fetchUserProfile(credential.user.uid);
       setProfile(userProfile);
+
+      try {
+        await reportAccountLoginSuccess();
+      } catch {
+        // No bloquear inicio de sesión si falla la limpieza de contador
+      }
 
       await logAuditEvent({
         uid: credential.user.uid,
@@ -264,22 +308,42 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       });
     } catch (error) {
       const msg = mapFirebaseError(error);
-      setAuthError(msg);
+      if (msg.includes('Cuenta bloqueada temporalmente') || msg.includes('Demasiadas solicitudes')) {
+        setAuthError(msg);
+        throw new Error(msg);
+      }
 
-      await logAuditEvent({
-        uid: 'NO_AUTENTICADO',
-        email: cleanEmail,
-        rol: 'No autenticado',
-        accion: 'LOGIN_FALLIDO',
-        detalle: `Intento fallido de inicio de sesión: ${msg}`,
-      });
+      let finalMsg = msg;
+      try {
+        const failureStatus = await reportAccountLoginFailure(cleanEmail, msg);
+        if (failureStatus) {
+          if (failureStatus.locked) {
+            finalMsg = `Demasiados intentos fallidos (${failureStatus.failedAttempts}/${failureStatus.maxAttempts}). Cuenta bloqueada por ${formatRemainingLockout(failureStatus.remainingSeconds)}.`;
+          } else {
+            const remaining = Math.max(0, failureStatus.maxAttempts - failureStatus.failedAttempts);
+            finalMsg = `${msg} (Intentos restantes: ${remaining} de ${failureStatus.maxAttempts}).`;
+          }
+        } else {
+          // Respaldo de emergencia en buffer local si el microservicio no responde
+          await logAuditEvent({
+            uid: 'NO_AUTENTICADO',
+            email: cleanEmail,
+            rol: 'No autenticado',
+            accion: 'LOGIN_FALLIDO',
+            detalle: `Intento fallido de inicio de sesión: ${msg}`,
+          });
+        }
+      } catch (rateLimitErr) {
+        finalMsg = rateLimitErr instanceof Error ? rateLimitErr.message : msg;
+      }
 
-      throw new Error(msg);
+      setAuthError(finalMsg);
+      throw new Error(finalMsg);
     }
   }, []);
 
   const register = useCallback(
-    async (rawNombre: string, rawEmail: string, password: string, rol: UserRole) => {
+    async (rawNombre: string, rawEmail: string, password: string) => {
       setAuthError(null);
       if (!auth || !db) {
         const msg = firebaseInitError ?? 'Firebase no está configurado.';
@@ -294,11 +358,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         throw new Error(msg);
       }
 
-      if (!isValidRole(rol)) {
-        const msg = 'Rol de usuario inválido.';
-        setAuthError(msg);
-        throw new Error(msg);
-      }
+      // Principio de mínimo privilegio: todo auto-registro inicia como Encargado de cultivo
+      const defaultRole: UserRole = 'Encargado de cultivo';
 
       let cleanEmail: string;
       try {
@@ -318,8 +379,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           uid,
           nombre: cleanNombre,
           email: cleanEmail,
-          rol,
+          rol: defaultRole,
           fecha_creacion: new Date().toISOString(),
+          instalaciones_asignadas: [],
+          cultivos_asignados: [],
         };
 
         await setDoc(doc(db, 'usuarios', uid), newProfile);
@@ -328,9 +391,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         await logAuditEvent({
           uid,
           email: cleanEmail,
-          rol,
+          rol: defaultRole,
           accion: 'REGISTRO_USUARIO',
-          detalle: `Usuario registrado con rol ${rol}`,
+          detalle: `Usuario registrado con rol base ${defaultRole}`,
         });
       } catch (error) {
         const msg = mapFirebaseError(error);
@@ -374,6 +437,44 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     await signOut(auth);
   }, [profile]);
 
+  const resetPassword = useCallback(async (rawEmail: string) => {
+    setAuthError(null);
+    if (!auth) {
+      const msg = firebaseInitError ?? 'Firebase no está configurado.';
+      setAuthError(msg);
+      throw new Error(msg);
+    }
+
+    const cleanEmail = sanitizeInput(rawEmail).toLowerCase();
+    if (!EMAIL_REGEX.test(cleanEmail)) {
+      const msg = 'Ingresa un correo electrónico con formato válido.';
+      setAuthError(msg);
+      throw new Error(msg);
+    }
+
+    try {
+      await sendPasswordResetEmail(auth, cleanEmail);
+    } catch (error) {
+      const code =
+        error && typeof error === 'object' && 'code' in error
+          ? String((error as { code: unknown }).code)
+          : '';
+      // Evitar enumeración de cuentas si el correo no existe
+      if (code === 'auth/user-not-found') {
+        return;
+      }
+      if (code === 'auth/too-many-requests') {
+        const msg =
+          'Se excedió el límite de solicitudes de recuperación. Espera unos minutos antes de reintentar.';
+        setAuthError(msg);
+        throw new Error(msg);
+      }
+      const msg = mapFirebaseError(error);
+      setAuthError(msg);
+      throw new Error(msg);
+    }
+  }, []);
+
   const value = useMemo<AuthContextValue>(
     () => ({
       user,
@@ -385,10 +486,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       configError: firebaseInitError,
       login,
       register,
+      resetPassword,
       logout,
       clearAuthError,
     }),
-    [user, profile, loading, profileLoading, authError, login, register, logout, clearAuthError],
+    [
+      user,
+      profile,
+      loading,
+      profileLoading,
+      authError,
+      login,
+      register,
+      resetPassword,
+      logout,
+      clearAuthError,
+    ],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

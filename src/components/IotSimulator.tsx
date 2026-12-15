@@ -23,7 +23,6 @@ import {
   generarValorNormalAleatorio,
   obtenerCantidadColaOffline,
   procesarMedicion,
-  reabrirAlerta,
   resolverAlerta,
   sincronizarColaOffline,
   subscribeAlertas,
@@ -135,10 +134,11 @@ export default function IotSimulator({ profile, userUid, userEmail }: IotSimulat
   const [resolvingAlertId, setResolvingAlertId] = useState<string | null>(null);
 
   useEffect(() => {
-    const unsubInst = subscribeInstalaciones(setInstalaciones, setStreamError);
-    const unsubSen = subscribeSensores(setSensores, setStreamError);
-    const unsubMed = subscribeMediciones(null, setMediciones, setStreamError);
-    const unsubAle = subscribeAlertas(null, setAlertas, setStreamError);
+    if (!profile) return;
+    const unsubInst = subscribeInstalaciones(setInstalaciones, setStreamError, profile);
+    const unsubSen = subscribeSensores(setSensores, setStreamError, profile);
+    const unsubMed = subscribeMediciones(500, setMediciones, setStreamError, profile);
+    const unsubAle = subscribeAlertas(200, setAlertas, setStreamError, profile);
 
     return () => {
       unsubInst();
@@ -146,7 +146,7 @@ export default function IotSimulator({ profile, userUid, userEmail }: IotSimulat
       unsubMed();
       unsubAle();
     };
-  }, []);
+  }, [profile]);
 
   const activeSistema =
     selectedSistema && instalaciones.some((i) => i.id_sistema === selectedSistema)
@@ -243,8 +243,16 @@ export default function IotSimulator({ profile, userUid, userEmail }: IotSimulat
 
   function handleSendOutOfRange() {
     if (!selectedSensor) return;
+    if (selectedSensor.tipo_variable === 'nivel_reservorio') {
+      // Simula nivel crítico <= 5% para validar alerta de cavitación dentro del rango físico 0..100%
+      void dispatchReading(4, true);
+      return;
+    }
     const span = Math.max(1, selectedSensor.umbral_max - selectedSensor.umbral_min);
-    const val = Number((selectedSensor.umbral_max + span * 0.35).toFixed(2));
+    let val = Number((selectedSensor.umbral_max + span * 0.35).toFixed(2));
+    if (selectedSensor.tipo_variable === 'humedad' && val > 100) {
+      val = Number(Math.max(0, selectedSensor.umbral_min - span * 0.35).toFixed(2));
+    }
     void dispatchReading(val, true);
   }
 
@@ -322,13 +330,12 @@ export default function IotSimulator({ profile, userUid, userEmail }: IotSimulat
   }
 
   async function handleToggleAlerta(alerta: Alerta) {
+    if (alerta.estado !== 'Activa') {
+      return;
+    }
     setResolvingAlertId(alerta.id);
     try {
-      if (alerta.estado === 'Activa') {
-        await resolverAlerta(alerta.id, alerta.id_sensor, actor);
-      } else {
-        await reabrirAlerta(alerta.id, alerta.id_sensor, actor);
-      }
+      await resolverAlerta(alerta.id, alerta.id_sensor, actor, { causa_raiz: 'Otro' });
     } finally {
       setResolvingAlertId(null);
     }
@@ -338,7 +345,7 @@ export default function IotSimulator({ profile, userUid, userEmail }: IotSimulat
   const recentAlertas = alertas.slice(0, 8);
 
   return (
-    <section className="space-y-6">
+    <section className="view-stagger space-y-6">
       {/* Cabecera */}
       <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
         <div>
@@ -765,9 +772,12 @@ export default function IotSimulator({ profile, userUid, userEmail }: IotSimulat
                       <p className="mt-0.5 truncate text-xs text-slate-600 tabular-nums">
                         {alerta.mensaje
                           .replace(/\bconsumo_hidrico\b/gi, formatVariableLabel('consumo_hidrico'))
+                          .replace(/\bnivel_reservorio\b/gi, formatVariableLabel('nivel_reservorio'))
                           .replace(/\bcaudal\b/gi, formatVariableLabel('caudal'))
                           .replace(/\bnutrientes\b/gi, formatVariableLabel('nutrientes'))
-                          .replace(/\bfotoperiodo\b/gi, formatVariableLabel('fotoperiodo'))}
+                          .replace(/\bfotoperiodo\b/gi, formatVariableLabel('fotoperiodo'))
+                          .replace(/\btemperatura\b/gi, formatVariableLabel('temperatura'))
+                          .replace(/\bhumedad\b/gi, formatVariableLabel('humedad'))}
                       </p>
                     </div>
                     {canResolveAlerts ? (

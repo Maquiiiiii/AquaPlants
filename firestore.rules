@@ -91,6 +91,24 @@ service cloud.firestore {
       return hasRole('Administrador');
     }
 
+    function hasInstalacionAccess(idSistema) {
+      return isAdmin()
+        || (isAuthenticated()
+          && exists(/databases/$(database)/documents/usuarios/$(request.auth.uid))
+          && 'instalaciones_asignadas' in getUserProfile().data
+          && getUserProfile().data.instalaciones_asignadas is list
+          && idSistema in getUserProfile().data.instalaciones_asignadas);
+    }
+
+    function hasCultivoAccess(idCultivo) {
+      return isAdmin()
+        || (isAuthenticated()
+          && exists(/databases/$(database)/documents/usuarios/$(request.auth.uid))
+          && 'cultivos_asignados' in getUserProfile().data
+          && getUserProfile().data.cultivos_asignados is list
+          && idCultivo in getUserProfile().data.cultivos_asignados);
+    }
+
     function isValidRole(roleName) {
       return roleName in ['Administrador', 'Supervisor', 'Encargado de cultivo'];
     }
@@ -107,6 +125,47 @@ service cloud.firestore {
       return value is string
         && value.size() >= minLen
         && value.size() <= maxLen;
+    }
+
+    function isValidIsoTimestamp(value) {
+      return value is string
+        && value.matches('^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,3})?(Z|[+-]\\d{2}:\\d{2})$');
+    }
+
+    function isValidDateOrIsoTimestamp(value) {
+      return value is string
+        && (value.matches('^\\d{4}-\\d{2}-\\d{2}$') || isValidIsoTimestamp(value));
+    }
+
+    function isValidVariableType(tipo) {
+      return tipo in ['caudal', 'nutrientes', 'consumo_hidrico', 'fotoperiodo', 'temperatura', 'humedad', 'nivel_reservorio'];
+    }
+
+    function isValidUnitForVariable(tipo, unidad) {
+      return (tipo == 'caudal' && unidad in ['L/min'])
+        || (tipo == 'nutrientes' && unidad in ['ppm', 'mS/cm'])
+        || (tipo == 'consumo_hidrico' && unidad in ['L'])
+        || (tipo == 'fotoperiodo' && unidad in ['horas', 'h', 'hrs'])
+        || (tipo == 'temperatura' && unidad in ['°C'])
+        || (tipo == 'humedad' && unidad in ['%'])
+        || (tipo == 'nivel_reservorio' && unidad in ['%']);
+    }
+
+    function isValidPhysicalRange(tipo, value) {
+      return value is number && (
+        (tipo == 'caudal' && value >= 0 && value <= 500)
+        || (tipo == 'nutrientes' && value >= 0 && value <= 5000)
+        || (tipo == 'consumo_hidrico' && value >= 0 && value <= 50000)
+        || (tipo == 'fotoperiodo' && value >= 0 && value <= 24)
+        || (tipo == 'temperatura' && value >= -10 && value <= 60)
+        || (tipo == 'humedad' && value >= 0 && value <= 100)
+        || (tipo == 'nivel_reservorio' && value >= 0 && value <= 100)
+      );
+    }
+
+    function instalacionExists(idSistema) {
+      return isValidNonEmptyString(idSistema, 1, 100)
+        && exists(/databases/$(database)/documents/instalaciones/$(idSistema));
     }
 
     // ===============================================================
@@ -135,7 +194,7 @@ service cloud.firestore {
         && isValidNonEmptyString(data.ubicacion_cifrada, 1, 1000)
         && isValidNonEmptyString(data.token_dispositivo_cifrado, 1, 1000)
         && data.estado_conexion in ['En línea', 'Desconectado']
-        && isValidNonEmptyString(data.ultima_comunicacion, 1, 64);
+        && isValidIsoTimestamp(data.ultima_comunicacion);
     }
 
     function isValidCultivo(data) {
@@ -154,9 +213,9 @@ service cloud.firestore {
           'estado'
         ])
         && isValidNonEmptyString(data.id_cultivo, 1, 100)
-        && data.id_sistema is string && data.id_sistema.size() <= 100
+        && instalacionExists(data.id_sistema)
         && isValidNonEmptyString(data.nombre_planta, 1, 150)
-        && isValidNonEmptyString(data.fecha_siembra, 1, 64)
+        && isValidDateOrIsoTimestamp(data.fecha_siembra)
         && data.estado in ['Activo', 'En cosecha', 'Inactivo'];
     }
 
@@ -182,12 +241,12 @@ service cloud.firestore {
           'estado'
         ])
         && isValidNonEmptyString(data.id_sensor, 1, 100)
-        && data.id_sistema is string && data.id_sistema.size() <= 100
+        && instalacionExists(data.id_sistema)
         && isValidNonEmptyString(data.id_dispositivo, 1, 100)
-        && data.tipo_variable in ['caudal', 'nutrientes', 'consumo_hidrico', 'fotoperiodo']
-        && isValidNonEmptyString(data.unidad, 1, 32)
-        && data.umbral_min is number
-        && data.umbral_max is number
+        && isValidVariableType(data.tipo_variable)
+        && isValidUnitForVariable(data.tipo_variable, data.unidad)
+        && isValidPhysicalRange(data.tipo_variable, data.umbral_min)
+        && isValidPhysicalRange(data.tipo_variable, data.umbral_max)
         && data.umbral_min < data.umbral_max
         && data.estado in ['Activo', 'Inactivo'];
     }
@@ -224,14 +283,25 @@ service cloud.firestore {
         && isValidNonEmptyString(data.id_sistema, 1, 100)
         && isValidNonEmptyString(data.id_dispositivo, 1, 100)
         && isValidNonEmptyString(data.id_sensor, 1, 100)
-        && data.tipo_variable in ['caudal', 'nutrientes', 'consumo_hidrico', 'fotoperiodo']
-        && data.valor is number
-        && isValidNonEmptyString(data.unidad, 1, 32)
-        && isValidNonEmptyString(data.timestamp, 1, 64)
+        && isValidVariableType(data.tipo_variable)
+        && isValidPhysicalRange(data.tipo_variable, data.valor)
+        && isValidUnitForVariable(data.tipo_variable, data.unidad)
+        && isValidIsoTimestamp(data.timestamp)
         && data.estado_conexion in ['En línea', 'Sincronizado Offline']
         && data.alerta is bool
         && data.hash_integridad is string
         && data.hash_integridad.matches('^[a-f0-9]{64}$');
+    }
+
+    function isValidCausaRaiz(value) {
+      return value in [
+        'Obstrucción',
+        'Fuga',
+        'Sensor descalibrado',
+        'Falla eléctrica',
+        'Error de dosificación',
+        'Otro'
+      ];
     }
 
     function isValidAlerta(data) {
@@ -255,7 +325,12 @@ service cloud.firestore {
           'mensaje',
           'nivel',
           'estado',
-          'timestamp'
+          'timestamp',
+          'causa_raiz',
+          'resuelta_por',
+          'resuelta_por_uid',
+          'resuelta_en',
+          'accion_correctiva'
         ])
         && isValidNonEmptyString(data.id_sistema, 1, 100)
         && isValidNonEmptyString(data.id_sensor, 1, 100)
@@ -265,65 +340,83 @@ service cloud.firestore {
         && isValidNonEmptyString(data.mensaje, 1, 500)
         && data.nivel in ['Crítica', 'Advertencia']
         && data.estado in ['Activa', 'Resuelta']
-        && isValidNonEmptyString(data.timestamp, 1, 64);
+        && isValidIsoTimestamp(data.timestamp)
+        && (!('causa_raiz' in data) || isValidCausaRaiz(data.causa_raiz))
+        && (!('resuelta_por' in data) || isValidNonEmptyString(data.resuelta_por, 1, 150))
+        && (!('resuelta_por_uid' in data) || isValidNonEmptyString(data.resuelta_por_uid, 1, 128))
+        && (!('resuelta_en' in data) || data.resuelta_en is timestamp || isValidIsoTimestamp(data.resuelta_en))
+        && (!('accion_correctiva' in data) || isValidNonEmptyString(data.accion_correctiva, 5, 300));
     }
 
     function isValidAlertaUpdate() {
+      let affected = request.resource.data.diff(resource.data).affectedKeys();
       return isValidAlerta(request.resource.data)
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['estado'])
-        && request.resource.data.estado in ['Activa', 'Resuelta'];
+        && (
+          // Transición Activa -> Resuelta (inmutable tras cierre; anti-falsificación de UID y serverTimestamp)
+          (resource.data.estado == 'Activa'
+            && request.resource.data.estado == 'Resuelta'
+            && affected.hasAll(['estado', 'causa_raiz', 'resuelta_por', 'resuelta_por_uid', 'resuelta_en'])
+            && affected.hasOnly(['estado', 'causa_raiz', 'resuelta_por', 'resuelta_por_uid', 'resuelta_en', 'accion_correctiva'])
+            && isValidCausaRaiz(request.resource.data.causa_raiz)
+            && isValidNonEmptyString(request.resource.data.resuelta_por, 1, 150)
+            && request.resource.data.resuelta_por_uid == request.auth.uid
+            && request.resource.data.resuelta_en == request.time
+            && (!('accion_correctiva' in request.resource.data)
+              || isValidNonEmptyString(request.resource.data.accion_correctiva, 5, 300)))
+          ||
+          // Edición posterior permitida solo para completar/actualizar accion_correctiva en alerta ya Resuelta
+          (resource.data.estado == 'Resuelta'
+            && request.resource.data.estado == 'Resuelta'
+            && affected.hasOnly(['accion_correctiva'])
+            && isValidNonEmptyString(request.resource.data.accion_correctiva, 5, 300))
+        );
     }
 
     // ===============================================================
     // Collection Rules
     // ===============================================================
 
-    // Colección de perfiles de usuario (RBAC)
+    // Colección de perfiles de usuario (RBAC: menor privilegio y asignaciones protegidas)
     match /usuarios/{userId} {
       allow read: if isAuthenticated() && (request.auth.uid == userId || isAdmin());
 
       allow create: if isAuthenticated()
         && request.auth.uid == userId
-        && request.resource.data.keys().hasAll(['uid', 'nombre', 'email', 'rol', 'fecha_creacion'])
+        && hasRequiredFields(['uid', 'nombre', 'email', 'rol', 'fecha_creacion', 'instalaciones_asignadas', 'cultivos_asignados'])
+        && hasOnlyAllowedFields(['uid', 'nombre', 'email', 'rol', 'fecha_creacion', 'instalaciones_asignadas', 'cultivos_asignados'])
         && request.resource.data.uid == request.auth.uid
-        && request.resource.data.nombre is string
-        && request.resource.data.nombre.size() > 0
-        && request.resource.data.email is string
-        && isValidRole(request.resource.data.rol)
-        && request.resource.data.fecha_creacion is string;
+        && isValidNonEmptyString(request.resource.data.nombre, 2, 120)
+        && isValidNonEmptyString(request.resource.data.email, 3, 254)
+        && (!('email' in request.auth.token) || request.resource.data.email == request.auth.token.email)
+        && request.resource.data.rol == 'Encargado de cultivo'
+        && request.resource.data.instalaciones_asignadas is list
+        && request.resource.data.instalaciones_asignadas.size() == 0
+        && request.resource.data.cultivos_asignados is list
+        && request.resource.data.cultivos_asignados.size() == 0
+        && isValidIsoTimestamp(request.resource.data.fecha_creacion);
 
-      // Solo Administrador puede modificar roles; un usuario propio no puede auto-escalar privilegios
-      allow update: if isAdmin()
-        || (isAuthenticated()
-          && request.auth.uid == userId
-          && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['rol', 'uid']));
+      // Solo Administrador puede modificar roles o asignaciones; un usuario propio no puede auto-escalar privilegios
+      allow update: if hasOnlyAllowedFields(['uid', 'nombre', 'email', 'rol', 'fecha_creacion', 'instalaciones_asignadas', 'cultivos_asignados'])
+        && isValidRole(request.resource.data.rol)
+        && (!('instalaciones_asignadas' in request.resource.data) || request.resource.data.instalaciones_asignadas is list)
+        && (!('cultivos_asignados' in request.resource.data) || request.resource.data.cultivos_asignados is list)
+        && (isAdmin()
+          || (isAuthenticated()
+            && request.auth.uid == userId
+            && !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+              'rol',
+              'uid',
+              'instalaciones_asignadas',
+              'cultivos_asignados'
+            ])));
 
       allow delete: if isAdmin();
     }
 
-    // Bitácora de auditoría inmutable: solo lectura y creación autenticada, jamás update ni delete
+    // Bitácora de auditoría inmutable: lectura exclusiva de Administrador, escritura exclusiva desde backend
     match /audit_logs/{logId} {
-      allow read: if isAuthenticated();
-
-      allow create: if isAuthenticated()
-        && request.resource.data.keys().hasAll([
-          'uid',
-          'email',
-          'rol',
-          'accion',
-          'detalle',
-          'timestamp',
-          'hash_evento'
-        ])
-        && request.resource.data.uid == request.auth.uid
-        && request.resource.data.email is string
-        && request.resource.data.rol is string
-        && request.resource.data.accion is string
-        && request.resource.data.detalle is string
-        && request.resource.data.timestamp is string
-        && request.resource.data.hash_evento is string
-        && request.resource.data.hash_evento.size() == 64;
-
+      allow read: if isAdmin();
+      allow create: if false;
       allow update, delete: if false;
     }
 
@@ -338,44 +431,46 @@ service cloud.firestore {
       allow write: if isAdmin();
     }
 
-    // Módulo 2: Gestión de Instalaciones Aeropónicas
+    // Módulo 2: Gestión de Instalaciones Aeropónicas (lectura granular; escritura exclusiva vía backend transaccional)
     match /instalaciones/{docId} {
-      allow read: if isAuthenticated();
-      allow create, update: if isAdmin() && isValidInstalacion(request.resource.data);
-      allow delete: if isAdmin();
+      allow read: if isAdmin() || hasInstalacionAccess(resource.data.id_sistema);
+      allow create, update, delete: if false;
     }
 
-    // Módulo 2: Gestión de Cultivos
+    // Módulo 2: Gestión de Cultivos (lectura granular; escritura exclusiva vía backend transaccional)
     match /cultivos/{docId} {
-      allow read: if isAuthenticated();
-      allow create, update: if isAdmin() && isValidCultivo(request.resource.data);
-      allow delete: if isAdmin();
+      allow read: if isAdmin()
+        || hasInstalacionAccess(resource.data.id_sistema)
+        || hasCultivoAccess(resource.data.id_cultivo);
+      allow create, update, delete: if false;
     }
 
-    // Módulo 2: Gestión de Sensores y Umbrales por Dispositivo
+    // Módulo 2: Gestión de Sensores y Umbrales por Dispositivo (lectura granular; escritura exclusiva vía backend transaccional)
     match /sensores/{docId} {
-      allow read: if isAuthenticated();
-      allow create, update: if isAdmin() && isValidSensor(request.resource.data);
-      allow delete: if isAdmin();
+      allow read: if isAdmin() || hasInstalacionAccess(resource.data.id_sistema);
+      allow create, update, delete: if false;
     }
 
+    // Dispositivos IoT: lectura exclusiva de Administrador, escritura exclusiva desde backend (protege api_key_hash)
     match /dispositivos/{docId} {
-      allow read: if isAuthenticated();
-      allow write: if isAdmin();
+      allow read: if isAdmin();
+      allow write: if false;
     }
 
-    // Módulo 3: Telemetría IoT inmutable (lectura y creación autenticada, integridad histórica)
+    // Módulo 3: Telemetría IoT inmutable (escritura exclusiva desde backend; lectura granular por instalación)
     match /mediciones/{docId} {
-      allow read: if isAuthenticated();
-      allow create: if isAuthenticated() && isValidMedicion(request.resource.data);
+      allow read: if isAdmin() || hasInstalacionAccess(resource.data.id_sistema);
+      allow create: if false;
       allow update, delete: if false;
     }
 
-    // Módulo 3: Alertas por superación de umbrales (solo Admin o Encargado de cultivo pueden cambiar estado)
+    // Módulo 3: Alertas por superación de umbrales (creación exclusiva desde backend; lectura y resolución granular)
     match /alertas/{docId} {
-      allow read: if isAuthenticated();
-      allow create: if isAuthenticated() && isValidAlerta(request.resource.data);
-      allow update: if (isAdmin() || hasRole('Encargado de cultivo')) && isValidAlertaUpdate();
+      allow read: if isAdmin() || hasInstalacionAccess(resource.data.id_sistema);
+      allow create: if false;
+      allow update: if (isAdmin()
+          || (hasRole('Encargado de cultivo') && hasInstalacionAccess(resource.data.id_sistema)))
+        && isValidAlertaUpdate();
       allow delete: if false;
     }
 
