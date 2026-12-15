@@ -402,7 +402,13 @@ function CropMiniPill({ nombre }: { nombre: string | null | undefined }) {
   );
 }
 
-function TelemetryTooltip({ active, payload }: CustomTooltipProps) {
+function TelemetryTooltip({
+  active,
+  payload,
+  onSelectPoint,
+}: CustomTooltipProps & {
+  onSelectPoint?: (point: ChartPoint, preferredSensorId?: string) => void;
+}) {
   const point = payload?.[0]?.payload;
   if (!active || !point) return null;
 
@@ -413,30 +419,48 @@ function TelemetryTooltip({ active, payload }: CustomTooltipProps) {
     if (entries.length === 0) return null;
 
     return (
-      <div className="max-w-xs rounded-2xl bg-white/95 px-4 py-3 shadow-lg backdrop-blur-xs">
-        <div className="flex items-center justify-between gap-2">
+      <div className="max-w-xs rounded-2xl bg-white/95 px-3 py-3 shadow-lg backdrop-blur-xs">
+        <div className="flex items-center justify-between gap-2 px-1.5">
           <p className="text-[11px] font-medium text-slate-500 tabular-nums">
             {point.fullDateTime}
           </p>
           <ConnectionBadge status={entries[0].estadoConexion} />
         </div>
-        <div className="mt-2 space-y-2.5">
+        <div className="custom-scrollbar mt-2 max-h-72 space-y-1 overflow-y-auto pr-0.5">
           {entries.map((entry) => {
             const badge = getSeverityBadge(entry.severity);
             const deltaText = formatSignedDelta(entry.deltaPrev);
             return (
-              <div key={entry.id_sensor} className="border-t border-slate-100 pt-2 first:border-t-0 first:pt-0">
-                <div className="flex items-center gap-1.5">
-                  <span
-                    className="h-2.5 w-2.5 shrink-0 rounded-full"
-                    style={{ backgroundColor: entry.color }}
-                    aria-hidden="true"
-                  />
-                  <CropMiniPill nombre={entry.cultivoNombre} />
-                  <p className="truncate text-[11px] font-semibold text-slate-700">
-                    {entry.instalacionNombre} ·{' '}
-                    <span className="tabular-nums">{entry.id_sensor}</span>
-                  </p>
+              <div
+                key={entry.id_sensor}
+                role="button"
+                tabIndex={0}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onSelectPoint?.(point, entry.id_sensor);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    onSelectPoint?.(point, entry.id_sensor);
+                  }
+                }}
+                className="group cursor-pointer rounded-lg border-t border-slate-100 px-2.5 py-2 transition-colors first:border-t-0 hover:bg-slate-100/90 active:bg-slate-200/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00753A]/30"
+              >
+                <div className="flex items-center justify-between gap-1.5">
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <span
+                      className="h-2.5 w-2.5 shrink-0 rounded-full"
+                      style={{ backgroundColor: entry.color }}
+                      aria-hidden="true"
+                    />
+                    <CropMiniPill nombre={entry.cultivoNombre} />
+                    <p className="truncate text-[11px] font-semibold text-slate-700">
+                      {entry.instalacionNombre} ·{' '}
+                      <span className="tabular-nums">{entry.id_sensor}</span>
+                    </p>
+                  </div>
                 </div>
                 <div className="mt-1 flex flex-wrap items-baseline justify-between gap-2 pl-4">
                   <div className="flex items-baseline gap-1.5">
@@ -458,11 +482,16 @@ function TelemetryTooltip({ active, payload }: CustomTooltipProps) {
                     {badge.label}
                   </span>
                 </div>
-                <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 pl-4 text-[11px] text-slate-500 tabular-nums">
-                  {entry.rangeLabel && <span>{entry.rangeLabel}</span>}
-                  {entry.severity !== 'optimo' && (
-                    <span className="font-medium text-slate-700">{entry.deviationLabel}</span>
-                  )}
+                <div className="mt-0.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 pl-4 text-[11px] text-slate-500 tabular-nums">
+                  <div className="flex flex-wrap items-center gap-x-2">
+                    {entry.rangeLabel && <span>{entry.rangeLabel}</span>}
+                    {entry.severity !== 'optimo' && (
+                      <span className="font-medium text-slate-700">{entry.deviationLabel}</span>
+                    )}
+                  </div>
+                  <span className="text-[10px] font-semibold text-[#00753A] opacity-0 transition-opacity group-hover:opacity-100">
+                    Ver detalle →
+                  </span>
                 </div>
               </div>
             );
@@ -478,46 +507,68 @@ function TelemetryTooltip({ active, payload }: CustomTooltipProps) {
   const deltaText = formatSignedDelta(point.deltaPrev);
 
   return (
-    <div className="max-w-xs rounded-2xl bg-white/95 px-4 py-3 shadow-lg backdrop-blur-xs">
-      <div className="flex items-center justify-between gap-3">
+    <div className="max-w-xs rounded-2xl bg-white/95 px-3 py-3 shadow-lg backdrop-blur-xs">
+      <div className="flex items-center justify-between gap-3 px-1.5">
         <p className="text-[11px] font-medium text-slate-500 tabular-nums">
           {point.fullDateTime}
         </p>
         <ConnectionBadge status={point.estadoConexion} />
       </div>
-      <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-        <CropMiniPill nombre={point.cultivoNombre} />
-        <p className="text-xs font-semibold text-slate-700">
-          {point.instalacionNombre} · <span className="tabular-nums">{point.id_sensor}</span>
-        </p>
-      </div>
-      <div className="mt-1.5 flex items-baseline gap-2">
-        <p className="text-lg font-bold text-slate-900 tabular-nums">
-          {point.valor}{' '}
-          <span className="text-xs font-semibold text-slate-500">
-            {formatUnit(point.unidad)}
+      <div
+        role="button"
+        tabIndex={0}
+        onClick={(e) => {
+          e.stopPropagation();
+          onSelectPoint?.(point);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            e.stopPropagation();
+            onSelectPoint?.(point);
+          }
+        }}
+        className="group mt-1.5 cursor-pointer rounded-lg px-2.5 py-2 transition-colors hover:bg-slate-100/90 active:bg-slate-200/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00753A]/30"
+      >
+        <div className="flex flex-wrap items-center gap-1.5">
+          <CropMiniPill nombre={point.cultivoNombre} />
+          <p className="text-xs font-semibold text-slate-700">
+            {point.instalacionNombre} · <span className="tabular-nums">{point.id_sensor}</span>
+          </p>
+        </div>
+        <div className="mt-1.5 flex items-baseline gap-2">
+          <p className="text-lg font-bold text-slate-900 tabular-nums">
+            {point.valor}{' '}
+            <span className="text-xs font-semibold text-slate-500">
+              {formatUnit(point.unidad)}
+            </span>
+          </p>
+          {deltaText !== null && (
+            <span className="rounded-full bg-[#F4F6F5] px-2 py-0.5 text-[11px] font-semibold text-slate-600 tabular-nums">
+              {deltaText}
+            </span>
+          )}
+        </div>
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className={`inline-flex rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${badge.style}`}>
+              {badge.label}
+            </span>
+            {point.rangeLabel && (
+              <span className="text-[11px] font-medium text-slate-500 tabular-nums">
+                {point.rangeLabel}
+              </span>
+            )}
+            {point.severity !== 'optimo' && (
+              <span className="text-[11px] font-medium text-slate-700 tabular-nums">
+                · {point.deviationLabel}
+              </span>
+            )}
+          </div>
+          <span className="text-[10px] font-semibold text-[#00753A] opacity-0 transition-opacity group-hover:opacity-100">
+            Ver detalle →
           </span>
-        </p>
-        {deltaText !== null && (
-          <span className="rounded-full bg-[#F4F6F5] px-2 py-0.5 text-[11px] font-semibold text-slate-600 tabular-nums">
-            {deltaText}
-          </span>
-        )}
-      </div>
-      <div className="mt-2 flex flex-wrap items-center gap-1.5">
-        <span className={`inline-flex rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${badge.style}`}>
-          {badge.label}
-        </span>
-        {point.rangeLabel && (
-          <span className="text-[11px] font-medium text-slate-500 tabular-nums">
-            {point.rangeLabel}
-          </span>
-        )}
-        {point.severity !== 'optimo' && (
-          <span className="text-[11px] font-medium text-slate-700 tabular-nums">
-            · {point.deviationLabel}
-          </span>
-        )}
+        </div>
       </div>
     </div>
   );
@@ -2832,7 +2883,11 @@ export default function DashboardMonitor({
                     }}
                   />
                 )}
-                <Tooltip content={<TelemetryTooltip />} />
+                <Tooltip
+                  wrapperStyle={{ pointerEvents: 'auto', zIndex: 40 }}
+                  isAnimationActive={false}
+                  content={<TelemetryTooltip onSelectPoint={openDrilldownFromPoint} />}
+                />
                 {isMultiSensorMode ? (
                   visibleChartSensorSeries.map((series) => {
                     const isFocused = hoveredChartSensorId === series.sensor.id_sensor;
