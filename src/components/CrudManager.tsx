@@ -135,6 +135,7 @@ function buildInstallationName(tipo: string, sufijo: string): string {
 function generateNextCode(prefix: string, existingCodes: readonly string[]): string {
   const escaped = prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const pattern = new RegExp(`^${escaped}-(\\d+)$`, 'i');
+  const existingSet = new Set(existingCodes.map((c) => c.trim().toUpperCase()).filter(Boolean));
   let maxNum = 0;
   for (const raw of existingCodes) {
     const match = raw.trim().match(pattern);
@@ -144,7 +145,13 @@ function generateNextCode(prefix: string, existingCodes: readonly string[]): str
       maxNum = parsed;
     }
   }
-  return `${prefix}-${String(maxNum + 1).padStart(3, '0')}`;
+  let nextNum = maxNum + 1;
+  let candidate = `${prefix}-${String(nextNum).padStart(3, '0')}`;
+  while (existingSet.has(candidate.toUpperCase())) {
+    nextNum += 1;
+    candidate = `${prefix}-${String(nextNum).padStart(3, '0')}`;
+  }
+  return candidate;
 }
 
 export type CrudTab = 'instalaciones' | 'cultivos' | 'sensores';
@@ -580,6 +587,21 @@ export default function CrudManager({
       }
     }
 
+    if (
+      instalaciones.some(
+        (i) =>
+          i.id !== editingInstId &&
+          i.id_sistema.trim().toUpperCase() === instIdSistema.trim().toUpperCase(),
+      )
+    ) {
+      setInstErrors({ id_sistema: true });
+      setInstFeedback({
+        type: 'error',
+        text: `El código "${instIdSistema.trim()}" ya existe en instalaciones.`,
+      });
+      return;
+    }
+
     const finalNombre = buildInstallationName(instTipo, instNombre);
     setInstErrors({});
     setInstBusy(true);
@@ -693,6 +715,21 @@ export default function CrudManager({
       return;
     }
 
+    if (
+      cultivos.some(
+        (c) =>
+          c.id !== editingCultId &&
+          c.id_cultivo.trim().toUpperCase() === cultIdCultivo.trim().toUpperCase(),
+      )
+    ) {
+      setCultErrors({ id_cultivo: true });
+      setCultFeedback({
+        type: 'error',
+        text: `El código "${cultIdCultivo.trim()}" ya existe en cultivos.`,
+      });
+      return;
+    }
+
     if (cultIdSistema.trim()) {
       const conflictMsg = validateCultivoExclusivity(
         cultIdCultivo,
@@ -763,6 +800,21 @@ export default function CrudManager({
       setSenFeedback({
         type: 'error',
         text: 'Verifica los campos y asegúrate de que el umbral mínimo sea menor que el máximo.',
+      });
+      return;
+    }
+
+    if (
+      sensores.some(
+        (s) =>
+          s.id !== editingSenId &&
+          s.id_sensor.trim().toUpperCase() === senIdSensor.trim().toUpperCase(),
+      )
+    ) {
+      setSenErrors({ id_sensor: true });
+      setSenFeedback({
+        type: 'error',
+        text: `El código "${senIdSensor.trim()}" ya existe en sensores.`,
       });
       return;
     }

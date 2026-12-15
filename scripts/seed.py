@@ -2,9 +2,9 @@
 Script idempotente de seeding para AquaPlants / AquaBrain.
 
 Puebla Cloud Firestore con:
-  - 7 instalaciones (ubicacion_cifrada y token_dispositivo_cifrado en formato v1:salt:iv:cipher)
-  - 15 cultivos asociados a las instalaciones
-  - 32 sensores distribuidos con tipos, unidades y umbrales compatibles con firestore.rules
+  - 7 instalaciones (AQP-004..AQP-010, ubicacion_cifrada y token_dispositivo_cifrado en formato v1:salt:iv:cipher)
+  - 15 cultivos (CUL-003..CUL-017) asociados a las instalaciones
+  - 32 sensores (SEN-<TIPO>-<NN>) distribuidos con tipos, unidades y umbrales compatibles con firestore.rules
 
 Uso:
   python scripts/seed.py          # Crea o actualiza de forma idempotente (merge=True)
@@ -131,13 +131,13 @@ def build_seed_data(key_version: str, master_secret: str) -> tuple[
     offline_iso = (now_utc - timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
     raw_instalaciones = [
-        ("INST-01", "Módulo Aeropónico Quillota Norte", "Parcela 14 Sector San Isidro - Quillota", "En línea", recent_iso),
-        ("INST-02", "Invernadero Hidropónico Limache", "Camino Troncal Km 18 - Limache", "En línea", recent_iso),
-        ("INST-03", "Torre Vertical Providencia", "Av. Providencia 2140 Azotea - Santiago", "En línea", recent_iso),
-        ("INST-04", "Invernadero Experimental Talca", "Sector Las Rastras Lote 3 - Talca", "En línea", recent_iso),
-        ("INST-05", "Nave NFT Buin Sur", "Camino Alto Jahuel 890 - Buin", "En línea", recent_iso),
-        ("INST-06", "Módulo Piloto La Serena", "Parcela 22 Vegas Sur - La Serena", "Desconectado", offline_iso),
-        ("INST-07", "Invernadero Acuapónico Valdivia", "Sector Cabo Blanco Km 5 - Valdivia", "En línea", recent_iso),
+        ("AQP-004", "Módulo Aeropónico Quillota Norte", "Parcela 14 Sector San Isidro - Quillota", "En línea", recent_iso),
+        ("AQP-005", "Invernadero Hidropónico Limache", "Camino Troncal Km 18 - Limache", "En línea", recent_iso),
+        ("AQP-006", "Torre Vertical Providencia", "Av. Providencia 2140 Azotea - Santiago", "En línea", recent_iso),
+        ("AQP-007", "Invernadero Experimental Talca", "Sector Las Rastras Lote 3 - Talca", "En línea", recent_iso),
+        ("AQP-008", "Nave NFT Buin Sur", "Camino Alto Jahuel 890 - Buin", "En línea", recent_iso),
+        ("AQP-009", "Módulo Piloto La Serena", "Parcela 22 Vegas Sur - La Serena", "Desconectado", offline_iso),
+        ("AQP-010", "Invernadero Acuapónico Valdivia", "Sector Cabo Blanco Km 5 - Valdivia", "En línea", recent_iso),
     ]
 
     instalaciones: list[tuple[str, dict]] = []
@@ -158,21 +158,21 @@ def build_seed_data(key_version: str, master_secret: str) -> tuple[
         )
 
     raw_cultivos = [
-        ("CULT-01", "INST-01", "Lechuga Costina", "2026-11-26", "Activo", 42),
-        ("CULT-02", "INST-01", "Albahaca Genovesa", "2026-12-01", "Activo", 35),
-        ("CULT-03", "INST-01", "Rúcula", "2026-11-20", "En cosecha", 30),
-        ("CULT-04", "INST-02", "Tomate Cherry", "2026-11-10", "Activo", 75),
-        ("CULT-05", "INST-02", "Espinaca Baby", "2026-12-03", "Activo", 36),
-        ("CULT-06", "INST-03", "Lechuga Marina", "2026-11-22", "En cosecha", 40),
-        ("CULT-07", "INST-03", "Menta Piperita", "2026-12-05", "Activo", 45),
-        ("CULT-08", "INST-04", "Frutilla Albión", "2026-11-05", "En cosecha", 90),
-        ("CULT-09", "INST-04", "Kale Rizado", "2026-11-28", "Activo", 55),
-        ("CULT-10", "INST-05", "Lechuga Costina", "2026-12-06", "Activo", 42),
-        ("CULT-11", "INST-05", "Cilantro", "2026-12-08", "Activo", 35),
-        ("CULT-12", "INST-06", "Espinaca Baby", "2026-11-18", "Inactivo", 36),
-        ("CULT-13", "INST-06", "Albahaca Genovesa", "2026-11-24", "Inactivo", 35),
-        ("CULT-14", "INST-07", "Tomate Cherry", "2026-11-15", "Activo", 75),
-        ("CULT-15", "INST-07", "Frutilla Albión", "2026-11-25", "Activo", 90),
+        ("CUL-003", "AQP-004", "Lechuga Costina", "2026-11-26", "Activo", 42),
+        ("CUL-004", "AQP-004", "Albahaca Genovesa", "2026-12-01", "Activo", 35),
+        ("CUL-005", "AQP-004", "Rúcula", "2026-11-20", "En cosecha", 30),
+        ("CUL-006", "AQP-005", "Tomate Cherry", "2026-11-10", "Activo", 75),
+        ("CUL-007", "AQP-005", "Espinaca Baby", "2026-12-03", "Activo", 36),
+        ("CUL-008", "AQP-006", "Lechuga Marina", "2026-11-22", "En cosecha", 40),
+        ("CUL-009", "AQP-006", "Menta Piperita", "2026-12-05", "Activo", 45),
+        ("CUL-010", "AQP-007", "Frutilla Albión", "2026-11-05", "En cosecha", 90),
+        ("CUL-011", "AQP-007", "Kale Rizado", "2026-11-28", "Activo", 55),
+        ("CUL-012", "AQP-008", "Lechuga Costina", "2026-12-06", "Activo", 42),
+        ("CUL-013", "AQP-008", "Cilantro", "2026-12-08", "Activo", 35),
+        ("CUL-014", "AQP-009", "Espinaca Baby", "2026-11-18", "Inactivo", 36),
+        ("CUL-015", "AQP-009", "Albahaca Genovesa", "2026-11-24", "Inactivo", 35),
+        ("CUL-016", "AQP-010", "Tomate Cherry", "2026-11-15", "Activo", 75),
+        ("CUL-017", "AQP-010", "Frutilla Albión", "2026-11-25", "Activo", 90),
     ]
 
     cultivos: list[tuple[str, dict]] = [
@@ -192,44 +192,44 @@ def build_seed_data(key_version: str, master_secret: str) -> tuple[
 
     # (doc_id, id_sensor, id_sistema, id_dispositivo, tipo_variable, unidad, min, max, estado)
     raw_sensores = [
-        ("SENS-01", "SEN-CAU-11", "INST-01", "ESP32-INST01", "caudal", "L/min", 2.0, 9.0, "Activo"),
-        ("SENS-02", "SEN-NUT-11", "INST-01", "ESP32-INST01", "nutrientes", "ppm", 750.0, 1250.0, "Activo"),
-        ("SENS-03", "SEN-TMP-11", "INST-01", "ESP32-INST01", "temperatura", "°C", 16.0, 26.0, "Activo"),
-        ("SENS-04", "SEN-HUM-11", "INST-01", "ESP32-INST01", "humedad", "%", 55.0, 80.0, "Activo"),
-        ("SENS-05", "SEN-CON-11", "INST-01", "ESP32-INST01", "consumo_hidrico", "L", 12.0, 50.0, "Activo"),
+        ("SEN-CAU-05", "SEN-CAU-05", "AQP-004", "ESP32-AQP004", "caudal", "L/min", 2.0, 9.0, "Activo"),
+        ("SEN-NUT-02", "SEN-NUT-02", "AQP-004", "ESP32-AQP004", "nutrientes", "ppm", 750.0, 1250.0, "Activo"),
+        ("SEN-TMP-01", "SEN-TMP-01", "AQP-004", "ESP32-AQP004", "temperatura", "°C", 16.0, 26.0, "Activo"),
+        ("SEN-HUM-03", "SEN-HUM-03", "AQP-004", "ESP32-AQP004", "humedad", "%", 55.0, 80.0, "Activo"),
+        ("SEN-CON-03", "SEN-CON-03", "AQP-004", "ESP32-AQP004", "consumo_hidrico", "L", 12.0, 50.0, "Activo"),
 
-        ("SENS-06", "SEN-CAU-12", "INST-02", "ESP32-INST02", "caudal", "L/min", 3.0, 11.0, "Activo"),
-        ("SENS-07", "SEN-NUT-12", "INST-02", "ESP32-INST02", "nutrientes", "mS/cm", 1.4, 2.6, "Activo"),
-        ("SENS-08", "SEN-TMP-12", "INST-02", "ESP32-INST02", "temperatura", "°C", 18.0, 28.0, "Activo"),
-        ("SENS-09", "SEN-HUM-12", "INST-02", "ESP32-INST02", "humedad", "%", 50.0, 75.0, "Activo"),
-        ("SENS-10", "SEN-CON-12", "INST-02", "ESP32-INST02", "consumo_hidrico", "L", 15.0, 60.0, "Activo"),
+        ("SEN-CAU-06", "SEN-CAU-06", "AQP-005", "ESP32-AQP005", "caudal", "L/min", 3.0, 11.0, "Activo"),
+        ("SEN-NUT-03", "SEN-NUT-03", "AQP-005", "ESP32-AQP005", "nutrientes", "mS/cm", 1.4, 2.6, "Activo"),
+        ("SEN-TMP-02", "SEN-TMP-02", "AQP-005", "ESP32-AQP005", "temperatura", "°C", 18.0, 28.0, "Activo"),
+        ("SEN-HUM-04", "SEN-HUM-04", "AQP-005", "ESP32-AQP005", "humedad", "%", 50.0, 75.0, "Activo"),
+        ("SEN-CON-04", "SEN-CON-04", "AQP-005", "ESP32-AQP005", "consumo_hidrico", "L", 15.0, 60.0, "Activo"),
 
-        ("SENS-11", "SEN-CAU-13", "INST-03", "ESP32-INST03", "caudal", "L/min", 2.5, 8.5, "Activo"),
-        ("SENS-12", "SEN-NUT-13", "INST-03", "ESP32-INST03", "nutrientes", "ppm", 700.0, 1150.0, "Activo"),
-        ("SENS-13", "SEN-FOT-13", "INST-03", "ESP32-INST03", "fotoperiodo", "horas", 12.0, 16.0, "Activo"),
-        ("SENS-14", "SEN-TMP-13", "INST-03", "ESP32-INST03", "temperatura", "°C", 17.0, 25.0, "Activo"),
-        ("SENS-15", "SEN-CON-13", "INST-03", "ESP32-INST03", "consumo_hidrico", "L", 10.0, 45.0, "Activo"),
+        ("SEN-CAU-07", "SEN-CAU-07", "AQP-006", "ESP32-AQP006", "caudal", "L/min", 2.5, 8.5, "Activo"),
+        ("SEN-NUT-04", "SEN-NUT-04", "AQP-006", "ESP32-AQP006", "nutrientes", "ppm", 700.0, 1150.0, "Activo"),
+        ("SEN-FOT-02", "SEN-FOT-02", "AQP-006", "ESP32-AQP006", "fotoperiodo", "horas", 12.0, 16.0, "Activo"),
+        ("SEN-TMP-03", "SEN-TMP-03", "AQP-006", "ESP32-AQP006", "temperatura", "°C", 17.0, 25.0, "Activo"),
+        ("SEN-CON-05", "SEN-CON-05", "AQP-006", "ESP32-AQP006", "consumo_hidrico", "L", 10.0, 45.0, "Activo"),
 
-        ("SENS-16", "SEN-CAU-14", "INST-04", "ESP32-INST04", "caudal", "L/min", 3.5, 12.0, "Activo"),
-        ("SENS-17", "SEN-NUT-14", "INST-04", "ESP32-INST04", "nutrientes", "mS/cm", 1.2, 2.2, "Activo"),
-        ("SENS-18", "SEN-TMP-14", "INST-04", "ESP32-INST04", "temperatura", "°C", 15.0, 26.0, "Activo"),
-        ("SENS-19", "SEN-HUM-14", "INST-04", "ESP32-INST04", "humedad", "%", 60.0, 85.0, "Activo"),
-        ("SENS-20", "SEN-CON-14", "INST-04", "ESP32-INST04", "consumo_hidrico", "L", 18.0, 65.0, "Activo"),
+        ("SEN-CAU-08", "SEN-CAU-08", "AQP-007", "ESP32-AQP007", "caudal", "L/min", 3.5, 12.0, "Activo"),
+        ("SEN-NUT-05", "SEN-NUT-05", "AQP-007", "ESP32-AQP007", "nutrientes", "mS/cm", 1.2, 2.2, "Activo"),
+        ("SEN-TMP-04", "SEN-TMP-04", "AQP-007", "ESP32-AQP007", "temperatura", "°C", 15.0, 26.0, "Activo"),
+        ("SEN-HUM-05", "SEN-HUM-05", "AQP-007", "ESP32-AQP007", "humedad", "%", 60.0, 85.0, "Activo"),
+        ("SEN-CON-06", "SEN-CON-06", "AQP-007", "ESP32-AQP007", "consumo_hidrico", "L", 18.0, 65.0, "Activo"),
 
-        ("SENS-21", "SEN-CAU-15", "INST-05", "ESP32-INST05", "caudal", "L/min", 4.0, 14.0, "Activo"),
-        ("SENS-22", "SEN-NUT-15", "INST-05", "ESP32-INST05", "nutrientes", "ppm", 800.0, 1300.0, "Activo"),
-        ("SENS-23", "SEN-CON-15", "INST-05", "ESP32-INST05", "consumo_hidrico", "L", 20.0, 75.0, "Activo"),
-        ("SENS-24", "SEN-NIV-15", "INST-05", "ESP32-INST05", "nivel_reservorio", "%", 25.0, 95.0, "Activo"),
+        ("SEN-CAU-09", "SEN-CAU-09", "AQP-008", "ESP32-AQP008", "caudal", "L/min", 4.0, 14.0, "Activo"),
+        ("SEN-NUT-06", "SEN-NUT-06", "AQP-008", "ESP32-AQP008", "nutrientes", "ppm", 800.0, 1300.0, "Activo"),
+        ("SEN-FOT-03", "SEN-FOT-03", "AQP-008", "ESP32-AQP008", "fotoperiodo", "horas", 11.0, 16.0, "Activo"),
+        ("SEN-NIV-02", "SEN-NIV-02", "AQP-008", "ESP32-AQP008", "nivel_reservorio", "%", 25.0, 95.0, "Activo"),
 
-        ("SENS-25", "SEN-CAU-16", "INST-06", "ESP32-INST06", "caudal", "L/min", 2.0, 8.0, "Inactivo"),
-        ("SENS-26", "SEN-NUT-16", "INST-06", "ESP32-INST06", "nutrientes", "ppm", 650.0, 1100.0, "Inactivo"),
-        ("SENS-27", "SEN-TMP-16", "INST-06", "ESP32-INST06", "temperatura", "°C", 16.0, 27.0, "Activo"),
-        ("SENS-28", "SEN-HUM-16", "INST-06", "ESP32-INST06", "humedad", "%", 50.0, 78.0, "Activo"),
+        ("SEN-CAU-10", "SEN-CAU-10", "AQP-009", "ESP32-AQP009", "caudal", "L/min", 2.0, 8.0, "Inactivo"),
+        ("SEN-NUT-07", "SEN-NUT-07", "AQP-009", "ESP32-AQP009", "nutrientes", "ppm", 650.0, 1100.0, "Inactivo"),
+        ("SEN-TMP-05", "SEN-TMP-05", "AQP-009", "ESP32-AQP009", "temperatura", "°C", 16.0, 27.0, "Activo"),
+        ("SEN-HUM-06", "SEN-HUM-06", "AQP-009", "ESP32-AQP009", "humedad", "%", 50.0, 78.0, "Activo"),
 
-        ("SENS-29", "SEN-CAU-17", "INST-07", "ESP32-INST07", "caudal", "L/min", 3.0, 10.5, "Activo"),
-        ("SENS-30", "SEN-NUT-17", "INST-07", "ESP32-INST07", "nutrientes", "mS/cm", 1.3, 2.4, "Activo"),
-        ("SENS-31", "SEN-TMP-17", "INST-07", "ESP32-INST07", "temperatura", "°C", 14.0, 24.0, "Activo"),
-        ("SENS-32", "SEN-NIV-17", "INST-07", "ESP32-INST07", "nivel_reservorio", "%", 30.0, 95.0, "Activo"),
+        ("SEN-CAU-11", "SEN-CAU-11", "AQP-010", "ESP32-AQP010", "caudal", "L/min", 3.0, 10.5, "Activo"),
+        ("SEN-NUT-08", "SEN-NUT-08", "AQP-010", "ESP32-AQP010", "nutrientes", "mS/cm", 1.3, 2.4, "Activo"),
+        ("SEN-TMP-06", "SEN-TMP-06", "AQP-010", "ESP32-AQP010", "temperatura", "°C", 14.0, 24.0, "Activo"),
+        ("SEN-NIV-03", "SEN-NIV-03", "AQP-010", "ESP32-AQP010", "nivel_reservorio", "%", 30.0, 95.0, "Activo"),
     ]
 
     sensores: list[tuple[str, dict]] = [
@@ -294,9 +294,9 @@ def run_seed(clean: bool) -> None:
     print(f"[SEED] Credencial: {sa_path.name} | Clave AES-GCM: {key_version}")
     print(
         f"[SEED] Escritos/actualizados (idempotente): "
-        f"{len(instalaciones)} instalaciones (INST-01..INST-07), "
-        f"{len(cultivos)} cultivos (CULT-01..CULT-15) y "
-        f"{len(sensores)} sensores (SENS-01..SENS-32)."
+        f"{len(instalaciones)} instalaciones (AQP-004..AQP-010), "
+        f"{len(cultivos)} cultivos (CUL-003..CUL-017) y "
+        f"{len(sensores)} sensores (SEN-<TIPO>-<NN>)."
     )
 
 
