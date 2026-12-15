@@ -2202,11 +2202,15 @@ export default function CrudManager({
                               cult.nombre_planta,
                               cult.fecha_siembra,
                               cult.estado,
+                              undefined,
+                              cult.diasCiclo,
                             );
                             const countdown = computeHarvestCountdown(
                               cult.nombre_planta,
                               cult.fecha_siembra,
                               cult.estado,
+                              undefined,
+                              cult.diasCiclo,
                             );
                             return (
                               <>
@@ -3256,6 +3260,8 @@ export default function CrudManager({
                                   cult.nombre_planta,
                                   cult.fecha_siembra,
                                   cult.estado,
+                                  undefined,
+                                  cult.diasCiclo,
                                 );
                                 return progress ? ` · ${progress.label}` : '';
                               })()}

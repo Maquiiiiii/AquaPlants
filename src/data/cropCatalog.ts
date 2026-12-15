@@ -832,26 +832,40 @@ export function computeHarvestEstimate(
   return { minDateLabel, maxDateLabel };
 }
 
+function resolveCycleBounds(
+  nombrePlanta: string,
+  diasCiclo?: number,
+): { minDays: number; maxDays: number } | null {
+  if (typeof diasCiclo === 'number' && Number.isFinite(diasCiclo) && diasCiclo > 0) {
+    const total = Math.round(diasCiclo);
+    return { minDays: total, maxDays: total };
+  }
+  const crop = findCropByName(nombrePlanta);
+  if (!crop) return null;
+  return { minDays: crop.diasCosechaMin, maxDays: crop.diasCosechaMax };
+}
+
 export function computeCropProgress(
   nombrePlanta: string,
   fechaSiembra: string,
   estado: string,
   nowMs = Date.now(),
+  diasCiclo?: number,
 ): { label: string; isNearHarvest: boolean } | null {
   if (estado === 'Inactivo') return null;
-  const crop = findCropByName(nombrePlanta);
-  if (!crop) return null;
+  const bounds = resolveCycleBounds(nombrePlanta, diasCiclo);
+  if (!bounds) return null;
 
   const startMs = parseIsoDateUtc(fechaSiembra);
   if (startMs === null) return null;
 
   const elapsedDays = Math.max(0, Math.floor((nowMs - startMs) / DAY_MS));
-  if (elapsedDays >= crop.diasCosechaMin || estado === 'En cosecha') {
+  if (elapsedDays >= bounds.minDays || estado === 'En cosecha') {
     return { label: 'Próximo a cosecha', isNearHarvest: true };
   }
 
   return {
-    label: `Día ${elapsedDays} de ${crop.diasCosechaMax}`,
+    label: `Día ${elapsedDays} de ${bounds.maxDays}`,
     isNearHarvest: false,
   };
 }
@@ -870,6 +884,7 @@ export function computeHarvestCountdown(
   fechaSiembra: string,
   estado: string,
   nowMs = Date.now(),
+  diasCiclo?: number,
 ): CropHarvestCountdown {
   if (estado === 'Inactivo') {
     return {
@@ -880,8 +895,8 @@ export function computeHarvestCountdown(
     };
   }
 
-  const crop = findCropByName(nombrePlanta);
-  if (!crop) {
+  const bounds = resolveCycleBounds(nombrePlanta, diasCiclo);
+  if (!bounds) {
     return {
       status: 'unknown',
       label: 'Sin estimación',
@@ -902,9 +917,9 @@ export function computeHarvestCountdown(
 
   const elapsedDays = Math.max(0, Math.floor((nowMs - startMs) / DAY_MS));
 
-  if (elapsedDays < crop.diasCosechaMin) {
-    const daysRemaining = crop.diasCosechaMin - elapsedDays;
-    const minHarvestMs = startMs + crop.diasCosechaMin * DAY_MS;
+  if (elapsedDays < bounds.minDays) {
+    const daysRemaining = bounds.minDays - elapsedDays;
+    const minHarvestMs = startMs + bounds.minDays * DAY_MS;
     const dateLabel = new Intl.DateTimeFormat('es-CL', {
       day: '2-digit',
       month: 'short',
@@ -918,7 +933,7 @@ export function computeHarvestCountdown(
     };
   }
 
-  if (elapsedDays <= crop.diasCosechaMax) {
+  if (elapsedDays <= bounds.maxDays) {
     return {
       status: 'in_window',
       label: 'En ventana',
@@ -927,7 +942,7 @@ export function computeHarvestCountdown(
     };
   }
 
-  const overdueDays = elapsedDays - crop.diasCosechaMax;
+  const overdueDays = elapsedDays - bounds.maxDays;
   return {
     status: 'overdue',
     label: `Atrasado +${overdueDays} d`,
