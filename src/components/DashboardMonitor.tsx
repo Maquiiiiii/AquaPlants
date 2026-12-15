@@ -12,6 +12,7 @@ import {
   Cpu,
   Droplets,
   Edit3,
+  RotateCcw,
   Sprout,
   X,
 } from 'lucide-react';
@@ -561,6 +562,14 @@ export default function DashboardMonitor({
   const [chartSensorId, setChartSensorId] = useState<string>('');
   const [hiddenChartSensorIds, setHiddenChartSensorIds] = useState<string[]>([]);
   const [hoveredChartSensorId, setHoveredChartSensorId] = useState<string | null>(null);
+  const [chartZoomDomain, setChartZoomDomain] = useState<[number, number] | null>(null);
+  const [isPanningChart, setIsPanningChart] = useState(false);
+  const chartContainerRef = useRef<HTMLDivElement | null>(null);
+  const panDragRef = useRef<{
+    active: boolean;
+    startX: number;
+    startDomain: [number, number];
+  } | null>(null);
   const [chartTimePreset, setChartTimePreset] = useState<ChartTimePreset>('global');
   const [chartCustomMode, setChartCustomMode] = useState<'hours' | 'days' | 'dates'>('days');
   const [chartCustomHours, setChartCustomHours] = useState<string>('6');
@@ -1433,6 +1442,56 @@ export default function DashboardMonitor({
     chartSensorSeries,
   ]);
 
+  useEffect(() => {
+    const el = chartContainerRef.current;
+    if (!el || chartData.length < 2) return;
+
+    const fullMin = chartData[0].timestampMs;
+    const fullMax = chartData[chartData.length - 1].timestampMs;
+    const fullSpan = fullMax - fullMin;
+    if (fullSpan <= 0) return;
+
+    const handleWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      if (e.deltaY === 0) return;
+
+      const rect = el.getBoundingClientRect();
+      const ratio = rect.width > 0 ? Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width)) : 0.5;
+
+      setChartZoomDomain((prev) => {
+        const [curMin, curMax] = prev ?? [fullMin, fullMax];
+        const curSpan = curMax - curMin;
+        const factor = e.deltaY < 0 ? 0.8 : 1.25;
+        const minSpan = Math.min(fullSpan, Math.max(60_000, fullSpan * 0.02));
+        const nextSpan = Math.max(minSpan, Math.min(fullSpan, curSpan * factor));
+
+        if (nextSpan >= fullSpan * 0.99) {
+          return null;
+        }
+
+        const anchor = curMin + curSpan * ratio;
+        let nextMin = anchor - nextSpan * ratio;
+        let nextMax = nextMin + nextSpan;
+
+        if (nextMin < fullMin) {
+          nextMin = fullMin;
+          nextMax = fullMin + nextSpan;
+        }
+        if (nextMax > fullMax) {
+          nextMax = fullMax;
+          nextMin = Math.max(fullMin, fullMax - nextSpan);
+        }
+
+        return [nextMin, nextMax];
+      });
+    };
+
+    el.addEventListener('wheel', handleWheel, { passive: false });
+    return () => {
+      el.removeEventListener('wheel', handleWheel);
+    };
+  }, [chartData]);
+
   function formatChartAxisTick(tsMs: number): string {
     if (!Number.isFinite(tsMs)) return '';
     const d = new Date(tsMs);
@@ -2220,6 +2279,16 @@ export default function DashboardMonitor({
                   Umbrales individuales por sensor
                 </span>
               )}
+              {chartZoomDomain && (
+                <button
+                  type="button"
+                  onClick={() => setChartZoomDomain(null)}
+                  className="inline-flex items-center gap-1 rounded-full bg-[#E2EFE6] px-2.5 py-0.5 text-[11px] font-semibold text-[#1B432C] transition-colors hover:bg-[#C9E0D1]"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  Restablecer zoom
+                </button>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
@@ -2231,6 +2300,7 @@ export default function DashboardMonitor({
                     onChange={(nextVal) => {
                       setChartSensorId(nextVal);
                       setHoveredChartSensorId(null);
+                      setChartZoomDomain(null);
                     }}
                     options={[
                       { value: 'ALL', label: 'Todos los sensores' },
@@ -2535,7 +2605,56 @@ export default function DashboardMonitor({
             </p>
           </div>
         ) : (
-          <div className="relative h-72 w-full">
+          <div
+            ref={chartContainerRef}
+            onMouseDown={(e) => {
+              if (!chartZoomDomain || e.button !== 0) return;
+              panDragRef.current = {
+                active: true,
+                startX: e.clientX,
+                startDomain: chartZoomDomain,
+              };
+              setIsPanningChart(true);
+            }}
+            onMouseMove={(e) => {
+              const drag = panDragRef.current;
+              const container = chartContainerRef.current;
+              if (!drag?.active || !container || chartData.length < 2) return;
+              const fullMin = chartData[0].timestampMs;
+              const fullMax = chartData[chartData.length - 1].timestampMs;
+              const width = Math.max(container.clientWidth, 1);
+              const [origMin, origMax] = drag.startDomain;
+              const span = origMax - origMin;
+              const dx = e.clientX - drag.startX;
+              const shiftMs = -(dx / width) * span;
+              let nextMin = origMin + shiftMs;
+              let nextMax = origMax + shiftMs;
+              if (nextMin < fullMin) {
+                nextMin = fullMin;
+                nextMax = fullMin + span;
+              }
+              if (nextMax > fullMax) {
+                nextMax = fullMax;
+                nextMin = fullMax - span;
+              }
+              setChartZoomDomain([nextMin, nextMax]);
+            }}
+            onMouseUp={() => {
+              panDragRef.current = null;
+              setIsPanningChart(false);
+            }}
+            onMouseLeave={() => {
+              panDragRef.current = null;
+              setIsPanningChart(false);
+            }}
+            className={`relative h-72 w-full select-none ${
+              chartZoomDomain
+                ? isPanningChart
+                  ? 'cursor-grabbing'
+                  : 'cursor-grab'
+                : 'cursor-zoom-in'
+            }`}
+          >
             <ResponsiveContainer width="100%" height="100%">
                   <AreaChart
                     key={`${effectiveChartVariable}-${activeChartSensorId ?? 'all'}`}
@@ -2553,7 +2672,8 @@ export default function DashboardMonitor({
                       dataKey="timestampMs"
                       type="number"
                       scale="time"
-                      domain={['dataMin', 'dataMax']}
+                      domain={chartZoomDomain ?? ['dataMin', 'dataMax']}
+                      allowDataOverflow={Boolean(chartZoomDomain)}
                       tickFormatter={formatChartAxisTick}
                       minTickGap={48}
                       dy={8}

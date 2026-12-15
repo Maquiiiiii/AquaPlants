@@ -15,7 +15,10 @@ from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
+import hmac
 import json
+import math
 import os
 import secrets
 from datetime import datetime, timedelta, timezone
@@ -260,7 +263,71 @@ def init_firestore():
     return firestore.client(), sa_path
 
 
-def run_seed(clean: bool) -> None:
+def compute_telemetry_hmac(payload: dict, secret: str) -> str:
+    canonical = "|".join(
+        [
+            str(payload["id_sistema"]),
+            str(payload["id_dispositivo"]),
+            str(payload["id_sensor"]),
+            str(payload["tipo_variable"]),
+            str(payload["valor"]),
+            str(payload["unidad"]),
+            str(payload["timestamp"]),
+            str(payload["estado_conexion"]),
+            "true" if payload["alerta"] else "false",
+        ]
+    )
+    return hmac.new(secret.encode("utf-8"), canonical.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def build_organic_telemetry(hmac_secret: str) -> list[tuple[str, dict]]:
+    # 6 sensores principales x 3 lecturas cada 20 min en las últimas 3 h = 18 lecturas orgánicas
+    sensor_profiles = [
+        ("SEN-CAU-05", "AQP-004", "ESP32-AQP004", "caudal", "L/min", 5.2, 0.8, 2.0, 9.0),
+        ("SEN-TMP-01", "AQP-004", "ESP32-AQP004", "temperatura", "°C", 21.4, 1.4, 16.0, 26.0),
+        ("SEN-HUM-03", "AQP-004", "ESP32-AQP004", "humedad", "%", 66.0, 4.5, 55.0, 80.0),
+        ("SEN-NUT-02", "AQP-004", "ESP32-AQP004", "nutrientes", "ppm", 960.0, 65.0, 750.0, 1250.0),
+        ("SEN-FOT-02", "AQP-006", "ESP32-AQP006", "fotoperiodo", "horas", 14.0, 0.8, 12.0, 16.0),
+        ("SEN-NIV-02", "AQP-008", "ESP32-AQP008", "nivel_reservorio", "%", 72.0, 5.0, 25.0, 95.0),
+    ]
+
+    now_utc = datetime.now(timezone.utc)
+    records: list[tuple[str, dict]] = []
+    # 18 lecturas espaciadas cada ~15 min (últimas 3 horas) con 1 desviación leve para ~94% cumplimiento
+    total_steps = 3
+    for s_idx, (id_sen, id_sis, id_disp, tipo, unidad, base_val, amp, u_min, u_max) in enumerate(sensor_profiles):
+        for step in range(total_steps):
+            minutes_ago = 180 - (step * 60 + s_idx * 8)
+            ts_iso = (now_utc - timedelta(minutes=max(2, minutes_ago))).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+            wave = math.sin((step + s_idx) * 0.9) * amp
+            val = round(base_val + wave, 2)
+            # 1 desviación leve en caudal para realismo (~94.4% cumplimiento)
+            is_alert = False
+            if id_sen == "SEN-CAU-05" and step == 1:
+                val = round(u_max + 0.6, 2)
+                is_alert = True
+            else:
+                val = max(u_min + 0.1, min(u_max - 0.1, val))
+
+            payload = {
+                "id_sistema": id_sis,
+                "id_dispositivo": id_disp,
+                "id_sensor": id_sen,
+                "tipo_variable": tipo,
+                "valor": val,
+                "unidad": unidad,
+                "timestamp": ts_iso,
+                "estado_conexion": "En línea",
+                "alerta": is_alert,
+            }
+            payload["hash_integridad"] = compute_telemetry_hmac(payload, hmac_secret)
+            doc_id = f"seed_med_{id_sen.lower().replace('-', '_')}_{step + 1:02d}"
+            records.append((doc_id, payload))
+
+    return records
+
+
+def run_seed(clean: bool, with_telemetry: bool = False) -> None:
     db, sa_path = init_firestore()
     server_env = load_dotenv_file(SERVER_DIR / ".env")
     key_version, master_secret = load_active_master_key(server_env)
@@ -275,6 +342,11 @@ def run_seed(clean: bool) -> None:
             batch.delete(db.collection("cultivos").document(doc_id))
         for doc_id, _ in instalaciones:
             batch.delete(db.collection("instalaciones").document(doc_id))
+        if with_telemetry:
+            hmac_secret = (os.environ.get("TELEMETRY_HMAC_SECRET") or server_env.get("TELEMETRY_HMAC_SECRET") or "").strip()
+            if hmac_secret:
+                for doc_id, _ in build_organic_telemetry(hmac_secret):
+                    batch.delete(db.collection("mediciones").document(doc_id))
         batch.commit()
         print(f"[CLEAN] Credencial: {sa_path.name}")
         print(
@@ -289,14 +361,30 @@ def run_seed(clean: bool) -> None:
         batch.set(db.collection("cultivos").document(doc_id), data, merge=True)
     for doc_id, data in sensores:
         batch.set(db.collection("sensores").document(doc_id), data, merge=True)
+
+    med_count = 0
+    if with_telemetry:
+        hmac_secret = (
+            os.environ.get("TELEMETRY_HMAC_SECRET")
+            or server_env.get("TELEMETRY_HMAC_SECRET")
+            or ""
+        ).strip()
+        if len(hmac_secret) < 32:
+            raise RuntimeError("Se requiere TELEMETRY_HMAC_SECRET (>= 32 chars) para firmar telemetría.")
+        telemetry_rows = build_organic_telemetry(hmac_secret)
+        for doc_id, data in telemetry_rows:
+            batch.set(db.collection("mediciones").document(doc_id), data, merge=True)
+        med_count = len(telemetry_rows)
+
     batch.commit()
 
     print(f"[SEED] Credencial: {sa_path.name} | Clave AES-GCM: {key_version}")
     print(
         f"[SEED] Escritos/actualizados (idempotente): "
         f"{len(instalaciones)} instalaciones (AQP-004..AQP-010), "
-        f"{len(cultivos)} cultivos (CUL-003..CUL-017) y "
-        f"{len(sensores)} sensores (SEN-<TIPO>-<NN>)."
+        f"{len(cultivos)} cultivos (CUL-003..CUL-017), "
+        f"{len(sensores)} sensores (SEN-<TIPO>-<NN>)"
+        + (f" y {med_count} mediciones orgánicas." if med_count > 0 else ".")
     )
 
 
@@ -307,8 +395,13 @@ def main() -> None:
         action="store_true",
         help="Elimina únicamente los documentos creados por este script.",
     )
+    parser.add_argument(
+        "--with-telemetry",
+        action="store_true",
+        help="Incluye 18 lecturas históricas orgánicas firmadas con HMAC-SHA-256.",
+    )
     args = parser.parse_args()
-    run_seed(clean=args.clean)
+    run_seed(clean=args.clean, with_telemetry=args.with_telemetry)
 
 
 if __name__ == "__main__":
