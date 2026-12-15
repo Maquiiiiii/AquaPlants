@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { computeCropProgress, computeHarvestCountdown } from '../data/cropCatalog.ts';
 import type { Alerta, Cultivo, Instalacion, Medicion, Sensor } from '../types/domain';
 import {
   buildExecutiveSummaryLines,
@@ -292,4 +293,30 @@ test('computeCropTrafficLight fuerza rojo por alerta crítica activa y marca sin
     reliability,
   });
   assert.ok(lines.length >= 2 && lines.length <= 3);
+});
+
+test('computeCropProgress y computeHarvestCountdown respetan diasCiclo personalizado (42 días)', () => {
+  const fechaSiembra = '2026-11-01';
+  const day10Ms = Date.parse('2026-11-11T00:00:00.000Z');
+  const day42Ms = Date.parse('2026-12-13T00:00:00.000Z');
+
+  const progressDay10 = computeCropProgress('Especie Personalizada', fechaSiembra, 'Activo', day10Ms, 42);
+  assert.deepEqual(progressDay10, {
+    label: 'Día 10 de 42',
+    isNearHarvest: false,
+  });
+
+  const countdownDay10 = computeHarvestCountdown('Especie Personalizada', fechaSiembra, 'Activo', day10Ms, 42);
+  assert.equal(countdownDay10.status, 'in_progress');
+  assert.equal(countdownDay10.daysRemaining, 32);
+
+  const progressDay42 = computeCropProgress('Especie Personalizada', fechaSiembra, 'Activo', day42Ms, 42);
+  assert.deepEqual(progressDay42, {
+    label: 'Próximo a cosecha',
+    isNearHarvest: true,
+  });
+
+  const countdownDay42 = computeHarvestCountdown('Especie Personalizada', fechaSiembra, 'Activo', day42Ms, 42);
+  assert.equal(countdownDay42.status, 'in_window');
+  assert.equal(countdownDay42.daysRemaining, 0);
 });

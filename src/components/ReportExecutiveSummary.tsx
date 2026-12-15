@@ -1,4 +1,4 @@
-import { Activity, AlertTriangle, CheckCircle2, Database, Sprout, TrendingDown, TrendingUp } from 'lucide-react';
+import { Activity, AlertCircle, AlertTriangle, CheckCircle2, Database, Sprout, TrendingDown, TrendingUp } from 'lucide-react';
 import type {
   CropTrafficLightColor,
   CropTrafficLightRow,
@@ -50,18 +50,20 @@ function getTrendBadgeStyle(trend: PeriodDeltaMetric['trend']): string {
 function getTrafficLightBadge(color: CropTrafficLightColor): {
   label: string;
   className: string;
+  Icon: typeof CheckCircle2;
 } {
   if (color === 'verde') {
-    return { label: 'Óptimo', className: 'bg-[#E2EFE6] text-[#1B432C]' };
+    return { label: 'Óptimo', className: 'bg-[#E2EFE6] text-[#1B432C]', Icon: CheckCircle2 };
   }
   if (color === 'ambar') {
-    return { label: 'Atención', className: 'bg-[#F3E5D8] text-[#5C3419]' };
+    return { label: 'Atención', className: 'bg-[#F3E5D8] text-[#5C3419]', Icon: AlertCircle };
   }
-  return { label: 'Riesgo', className: 'bg-[#FAD5CE] text-[#5C1D16]' };
+  return { label: 'Riesgo', className: 'bg-[#FAD5CE] text-[#5C1D16]', Icon: AlertTriangle };
 }
 
 function CropTrafficRowCard({ row }: { row: CropTrafficLightRow }) {
   const badge = getTrafficLightBadge(row.semaforo);
+  const BadgeIcon = badge.Icon;
 
   return (
     <div className="print-break-inside-avoid flex flex-col justify-between gap-3 rounded-2xl bg-[#F8FAF9] p-4 sm:flex-row sm:items-center print:gap-1.5 print:p-2.5 print:text-xs">
@@ -71,7 +73,8 @@ function CropTrafficRowCard({ row }: { row: CropTrafficLightRow }) {
             <Sprout className="h-3.5 w-3.5 shrink-0 print:h-3 print:w-3" strokeWidth={2} />
             {row.nombre_planta}
           </span>
-          <span className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold print:px-2 print:text-[10px] ${badge.className}`}>
+          <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold print:px-2 print:text-[10px] ${badge.className}`}>
+            <BadgeIcon className="h-3 w-3 shrink-0" strokeWidth={2.2} aria-hidden="true" />
             {badge.label}
           </span>
           {row.forzadoPorAlertaCritica && (
