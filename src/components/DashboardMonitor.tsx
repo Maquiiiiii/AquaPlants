@@ -402,16 +402,17 @@ function CropMiniPill({ nombre }: { nombre: string | null | undefined }) {
   );
 }
 
-function TelemetryTooltip({
-  active,
-  payload,
+function TelemetryTooltipCard({
+  point,
   onSelectPoint,
-}: CustomTooltipProps & {
+  isPinned = false,
+  onUnpin,
+}: {
+  point: ChartPoint;
   onSelectPoint?: (point: ChartPoint, preferredSensorId?: string) => void;
+  isPinned?: boolean;
+  onUnpin?: () => void;
 }) {
-  const point = payload?.[0]?.payload;
-  if (!active || !point) return null;
-
   if (point.sensorMeta) {
     const entries = Object.values(point.sensorMeta).sort((a, b) =>
       a.id_sensor.localeCompare(b.id_sensor),
@@ -419,14 +420,36 @@ function TelemetryTooltip({
     if (entries.length === 0) return null;
 
     return (
-      <div className="max-w-xs rounded-2xl bg-white/95 px-3 py-3 shadow-lg backdrop-blur-xs">
+      <div className="w-72 max-w-xs rounded-2xl bg-white/98 px-3 py-3 shadow-xl backdrop-blur-xs">
         <div className="flex items-center justify-between gap-2 px-1.5">
-          <p className="text-[11px] font-medium text-slate-500 tabular-nums">
-            {point.fullDateTime}
-          </p>
-          <ConnectionBadge status={entries[0].estadoConexion} />
+          <div className="flex min-w-0 items-center gap-1.5">
+            <p className="truncate text-[11px] font-medium text-slate-500 tabular-nums">
+              {point.fullDateTime}
+            </p>
+            {isPinned && (
+              <span className="shrink-0 rounded-full bg-[#E2EFE6] px-2 py-0.5 text-[10px] font-semibold text-[#1B432C]">
+                Fijado
+              </span>
+            )}
+          </div>
+          <div className="flex shrink-0 items-center gap-1">
+            {!isPinned && <ConnectionBadge status={entries[0].estadoConexion} />}
+            {isPinned && onUnpin && (
+              <button
+                type="button"
+                aria-label="Cerrar tarjeta fijada"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onUnpin();
+                }}
+                className="flex h-5 w-5 items-center justify-center rounded-full text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
         </div>
-        <div className="custom-scrollbar mt-2 max-h-72 space-y-1 overflow-y-auto pr-0.5">
+        <div className="custom-scrollbar mt-2 max-h-64 space-y-1 overflow-y-auto pr-0.5">
           {entries.map((entry) => {
             const badge = getSeverityBadge(entry.severity);
             const deltaText = formatSignedDelta(entry.deltaPrev);
@@ -446,7 +469,7 @@ function TelemetryTooltip({
                     onSelectPoint?.(point, entry.id_sensor);
                   }
                 }}
-                className="group cursor-pointer rounded-lg border-t border-slate-100 px-2.5 py-2 transition-colors first:border-t-0 hover:bg-slate-100/90 active:bg-slate-200/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00753A]/30"
+                className="group cursor-pointer rounded-lg border-t border-slate-100 px-2.5 py-2 transition-colors first:border-t-0 hover:bg-slate-100 active:bg-slate-200/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00753A]/30"
               >
                 <div className="flex items-center justify-between gap-1.5">
                   <div className="flex min-w-0 items-center gap-1.5">
@@ -507,12 +530,34 @@ function TelemetryTooltip({
   const deltaText = formatSignedDelta(point.deltaPrev);
 
   return (
-    <div className="max-w-xs rounded-2xl bg-white/95 px-3 py-3 shadow-lg backdrop-blur-xs">
-      <div className="flex items-center justify-between gap-3 px-1.5">
-        <p className="text-[11px] font-medium text-slate-500 tabular-nums">
-          {point.fullDateTime}
-        </p>
-        <ConnectionBadge status={point.estadoConexion} />
+    <div className="w-72 max-w-xs rounded-2xl bg-white/98 px-3 py-3 shadow-xl backdrop-blur-xs">
+      <div className="flex items-center justify-between gap-2 px-1.5">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <p className="truncate text-[11px] font-medium text-slate-500 tabular-nums">
+            {point.fullDateTime}
+          </p>
+          {isPinned && (
+            <span className="shrink-0 rounded-full bg-[#E2EFE6] px-2 py-0.5 text-[10px] font-semibold text-[#1B432C]">
+              Fijado
+            </span>
+          )}
+        </div>
+        <div className="flex shrink-0 items-center gap-1">
+          {!isPinned && <ConnectionBadge status={point.estadoConexion} />}
+          {isPinned && onUnpin && (
+            <button
+              type="button"
+              aria-label="Cerrar tarjeta fijada"
+              onClick={(e) => {
+                e.stopPropagation();
+                onUnpin();
+              }}
+              className="flex h-5 w-5 items-center justify-center rounded-full text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
       </div>
       <div
         role="button"
@@ -528,7 +573,7 @@ function TelemetryTooltip({
             onSelectPoint?.(point);
           }
         }}
-        className="group mt-1.5 cursor-pointer rounded-lg px-2.5 py-2 transition-colors hover:bg-slate-100/90 active:bg-slate-200/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00753A]/30"
+        className="group mt-1.5 cursor-pointer rounded-lg px-2.5 py-2 transition-colors hover:bg-slate-100 active:bg-slate-200/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00753A]/30"
       >
         <div className="flex flex-wrap items-center gap-1.5">
           <CropMiniPill nombre={point.cultivoNombre} />
@@ -572,6 +617,20 @@ function TelemetryTooltip({
       </div>
     </div>
   );
+}
+
+function TelemetryTooltip({
+  active,
+  payload,
+  onSelectPoint,
+  suppressHover,
+}: CustomTooltipProps & {
+  onSelectPoint?: (point: ChartPoint, preferredSensorId?: string) => void;
+  suppressHover?: boolean;
+}) {
+  const point = payload?.[0]?.payload;
+  if (suppressHover || !active || !point) return null;
+  return <TelemetryTooltipCard point={point} onSelectPoint={onSelectPoint} />;
 }
 
 export default function DashboardMonitor({
@@ -639,6 +698,14 @@ export default function DashboardMonitor({
   } | null>(null);
   const dragStartClientXRef = useRef(0);
   const dragDistanceRef = useRef(0);
+  const lastPointerRelRef = useRef<{ x: number; y: number }>({ x: 120, y: 120 });
+  const [pinnedTooltip, setPinnedTooltip] = useState<{
+    point: ChartPoint;
+    x: number;
+    y: number;
+    openUpward: boolean;
+    alignRight: boolean;
+  } | null>(null);
   const [drilldownPoint, setDrilldownPoint] = useState<DrilldownPointInfo | null>(null);
   const { shouldRender: isDrilldownMounted, isClosing: isDrilldownClosing } =
     useAnimatedModal(Boolean(drilldownPoint));
@@ -1564,6 +1631,35 @@ export default function DashboardMonitor({
     };
   }, [chartData]);
 
+  useEffect(() => {
+    if (!pinnedTooltip) return;
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setPinnedTooltip(null);
+      }
+    };
+    window.addEventListener('keydown', handleEsc);
+    return () => window.removeEventListener('keydown', handleEsc);
+  }, [pinnedTooltip]);
+
+  function pinTooltipAtPoint(point: ChartPoint, coord?: { x?: number; y?: number }) {
+    const container = chartContainerRef.current;
+    const width = container?.clientWidth ?? 600;
+    const height = container?.clientHeight ?? 288;
+    const rawX = typeof coord?.x === 'number' ? coord.x : lastPointerRelRef.current.x;
+    const rawY = typeof coord?.y === 'number' ? coord.y : lastPointerRelRef.current.y;
+    const x = Math.max(12, Math.min(rawX, Math.max(12, width - 12)));
+    const y = Math.max(12, Math.min(rawY, Math.max(12, height - 12)));
+
+    setPinnedTooltip({
+      point,
+      x,
+      y,
+      openUpward: y > height / 2,
+      alignRight: x > width * 0.58,
+    });
+  }
+
   function openDrilldownFromPoint(point: ChartPoint, preferredSensorId?: string) {
     let pickedIdSensor = point.id_sensor;
     let pickedIdSistema = point.id_sistema;
@@ -2400,7 +2496,7 @@ export default function DashboardMonitor({
       {/* 3. GRÁFICO DE LÍNEAS EN RECHARTS CON IDENTIDAD AQUAPLANTS (CONTROLES 100% LOCALES) */}
       <section
         ref={telemetryRef}
-        className="rounded-3xl bg-white p-5 shadow-[0_2px_12px_rgba(15,23,42,0.03)]"
+        className="relative overflow-visible rounded-3xl bg-white p-5 shadow-[0_2px_12px_rgba(15,23,42,0.03)]"
       >
         <div className="mb-4 flex flex-col gap-3">
           {/* Fila 1: Título + unidad a la izquierda; Selector de sensor (o badge h-10) + ventana temporal a la derecha */}
@@ -2442,6 +2538,7 @@ export default function DashboardMonitor({
                       setChartSensorId(nextVal);
                       setHoveredChartSensorId(null);
                       setChartZoomDomain(null);
+                      setPinnedTooltip(null);
                     }}
                     options={[
                       { value: 'ALL', label: 'Todos los sensores' },
@@ -2760,6 +2857,13 @@ export default function DashboardMonitor({
               setIsPanningChart(true);
             }}
             onMouseMove={(e) => {
+              const rect = chartContainerRef.current?.getBoundingClientRect();
+              if (rect) {
+                lastPointerRelRef.current = {
+                  x: e.clientX - rect.left,
+                  y: e.clientY - rect.top,
+                };
+              }
               dragDistanceRef.current = Math.max(
                 dragDistanceRef.current,
                 Math.abs(e.clientX - dragStartClientXRef.current),
@@ -2809,13 +2913,13 @@ export default function DashboardMonitor({
                     margin={{ top: 12, right: 20, left: 0, bottom: 4 }}
                     onClick={(chartState) => {
                       if (dragDistanceRef.current >= 5) return;
-                      const payload = (
-                        chartState as {
-                          activePayload?: Array<{ payload?: ChartPoint }>;
-                        } | null
-                      )?.activePayload?.[0]?.payload;
+                      const st = chartState as {
+                        activePayload?: Array<{ payload?: ChartPoint }>;
+                        activeCoordinate?: { x?: number; y?: number };
+                      } | null;
+                      const payload = st?.activePayload?.[0]?.payload;
                       if (payload) {
-                        openDrilldownFromPoint(payload);
+                        pinTooltipAtPoint(payload, st?.activeCoordinate);
                       }
                     }}
                   >
@@ -2884,9 +2988,17 @@ export default function DashboardMonitor({
                   />
                 )}
                 <Tooltip
-                  wrapperStyle={{ pointerEvents: 'auto', zIndex: 40 }}
+                  wrapperStyle={{ pointerEvents: 'auto', zIndex: 50 }}
                   isAnimationActive={false}
-                  content={<TelemetryTooltip onSelectPoint={openDrilldownFromPoint} />}
+                  content={
+                    <TelemetryTooltip
+                      onSelectPoint={(pt, sensorId) => {
+                        setPinnedTooltip(null);
+                        openDrilldownFromPoint(pt, sensorId);
+                      }}
+                      suppressHover={Boolean(pinnedTooltip)}
+                    />
+                  }
                 />
                 {isMultiSensorMode ? (
                   visibleChartSensorSeries.map((series) => {
@@ -2979,9 +3091,9 @@ export default function DashboardMonitor({
                           cursor: 'pointer',
                           onClick: (_event: unknown, dotData: unknown) => {
                             if (dragDistanceRef.current >= 5) return;
-                            const payload = (dotData as { payload?: ChartPoint } | undefined)?.payload;
-                            if (payload) {
-                              openDrilldownFromPoint(payload, series.sensor.id_sensor);
+                            const d = dotData as { payload?: ChartPoint; cx?: number; cy?: number } | undefined;
+                            if (d?.payload) {
+                              pinTooltipAtPoint(d.payload, { x: d.cx, y: d.cy });
                             }
                           },
                         }}
@@ -3060,9 +3172,9 @@ export default function DashboardMonitor({
                       cursor: 'pointer',
                       onClick: (_event: unknown, dotData: unknown) => {
                         if (dragDistanceRef.current >= 5) return;
-                        const payload = (dotData as { payload?: ChartPoint } | undefined)?.payload;
-                        if (payload) {
-                          openDrilldownFromPoint(payload);
+                        const d = dotData as { payload?: ChartPoint; cx?: number; cy?: number } | undefined;
+                        if (d?.payload) {
+                          pinTooltipAtPoint(d.payload, { x: d.cx, y: d.cy });
                         }
                       },
                     }}
@@ -3070,6 +3182,31 @@ export default function DashboardMonitor({
                 )}
               </AreaChart>
             </ResponsiveContainer>
+            {pinnedTooltip && (
+              <div
+                onMouseDown={(e) => e.stopPropagation()}
+                onClick={(e) => e.stopPropagation()}
+                style={{
+                  position: 'absolute',
+                  left: pinnedTooltip.x,
+                  top: pinnedTooltip.y,
+                  transform: `translate(${pinnedTooltip.alignRight ? 'calc(-100% - 10px)' : '10px'}, ${
+                    pinnedTooltip.openUpward ? 'calc(-100% - 10px)' : '10px'
+                  })`,
+                }}
+                className="z-50"
+              >
+                <TelemetryTooltipCard
+                  point={pinnedTooltip.point}
+                  isPinned={true}
+                  onUnpin={() => setPinnedTooltip(null)}
+                  onSelectPoint={(pt, sensorId) => {
+                    setPinnedTooltip(null);
+                    openDrilldownFromPoint(pt, sensorId);
+                  }}
+                />
+              </div>
+            )}
           </div>
         )}
       </section>
