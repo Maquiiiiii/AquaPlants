@@ -4,6 +4,8 @@ import {
   calculateMttrByRootCause,
   calculateMttrStats,
   calculateVpd,
+  computeWaterFlowCorrelation,
+  computeWaterFlowPearsonR,
   validateCustomDateRange,
 } from './analytics.ts';
 import { buildCsvContent } from './csvExport.ts';
@@ -325,4 +327,69 @@ test('buildCsvContent emits UTF-8 BOM, RFC 4180 escaping, accents, and safe CSV 
   ].join('\r\n');
 
   assert.equal(csv, `\uFEFF${expected}`);
+});
+
+test('computeWaterFlowPearsonR handles small samples, zero variance, and valid correlation', () => {
+  const tooFew = computeWaterFlowPearsonR([
+    { bucket: '01/12 08:00', consumo_hidrico: 10, caudal: 2 },
+    { bucket: '01/12 09:00', consumo_hidrico: 20, caudal: 4 },
+    { bucket: '01/12 10:00', consumo_hidrico: 30, caudal: 6 },
+    { bucket: '01/12 11:00', consumo_hidrico: 40, caudal: 8 },
+  ]);
+  assert.equal(tooFew.r, null);
+  assert.equal(tooFew.n, 4);
+
+  const zeroVar = computeWaterFlowPearsonR([
+    { bucket: '01/12 08:00', consumo_hidrico: 10, caudal: 5 },
+    { bucket: '01/12 09:00', consumo_hidrico: 10, caudal: 5 },
+    { bucket: '01/12 10:00', consumo_hidrico: 10, caudal: 5 },
+    { bucket: '01/12 11:00', consumo_hidrico: 10, caudal: 5 },
+    { bucket: '01/12 12:00', consumo_hidrico: 10, caudal: 5 },
+  ]);
+  assert.equal(zeroVar.r, null);
+  assert.equal(zeroVar.n, 5);
+
+  const positive = computeWaterFlowPearsonR([
+    { bucket: '01/12 08:00', consumo_hidrico: 10, caudal: 2 },
+    { bucket: '01/12 09:00', consumo_hidrico: 20, caudal: 4 },
+    { bucket: '01/12 10:00', consumo_hidrico: 30, caudal: 6 },
+    { bucket: '01/12 11:00', consumo_hidrico: 40, caudal: 8 },
+    { bucket: '01/12 12:00', consumo_hidrico: 50, caudal: 10 },
+  ]);
+  assert.equal(positive.r, 1);
+  assert.equal(positive.n, 5);
+});
+
+test('computeWaterFlowCorrelation formats DD/MM HH:00 and preserves chronological order across months', () => {
+  const baseMed = {
+    id_sistema: 'sis-1',
+    id_dispositivo: 'dev-1',
+    id_sensor: 'sen-1',
+    estado_conexion: 'En línea' as const,
+    alerta: false,
+    hash_integridad: 'a'.repeat(64),
+  };
+
+  const points = computeWaterFlowCorrelation([
+    {
+      ...baseMed,
+      id: 'm2',
+      tipo_variable: 'caudal',
+      valor: 12,
+      unidad: 'L/min',
+      timestamp: '2026-12-01T10:15:00Z',
+    },
+    {
+      ...baseMed,
+      id: 'm1',
+      tipo_variable: 'consumo_hidrico',
+      valor: 45,
+      unidad: 'L',
+      timestamp: '2026-11-30T22:15:00Z',
+    },
+  ]);
+
+  assert.equal(points.length, 2);
+  assert.match(points[0].bucket, /^30\/11 /);
+  assert.match(points[1].bucket, /^01\/12 /);
 });

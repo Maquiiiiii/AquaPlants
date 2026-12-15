@@ -63,8 +63,14 @@ import {
   computeRobustVariableStats,
   getPreviousPeriodBounds,
 } from '../utils/reportAnalytics';
+import {
+  computeCropProgress,
+  computeHarvestCountdown,
+  computeHarvestEstimate,
+  findCropByName,
+} from '../data/cropCatalog';
 import CustomSelect from './CustomSelect';
-import ReportExecutiveSummary from './ReportExecutiveSummary';
+import ReportExecutiveSummary, { type ResolutionRateKpi } from './ReportExecutiveSummary';
 
 interface ManagementReportProps {
   profile: UserProfile | null;
@@ -190,11 +196,11 @@ export default function ManagementReport({
     const unsubInst = subscribeInstalaciones(setInstalaciones, setStreamError, profile);
     const unsubCult = subscribeCultivos(setCultivos, setStreamError, profile);
     const unsubSen = subscribeSensores(setSensores, setStreamError, profile);
-    const unsubMed = subscribeMediciones(null, setMediciones, setStreamError, profile);
-    const unsubAle = subscribeAlertas(null, setAlertas, setStreamError, profile);
+    const unsubMed = subscribeMediciones(500, setMediciones, setStreamError, profile);
+    const unsubAle = subscribeAlertas(200, setAlertas, setStreamError, profile);
     const unsubLog =
       profile.rol === 'Administrador'
-        ? subscribeAuditLogs(null, setAuditLogs, setStreamError)
+        ? subscribeAuditLogs(300, setAuditLogs, setStreamError)
         : (() => {
             setAuditLogs([]);
             return () => {};
@@ -462,6 +468,106 @@ export default function ManagementReport({
     return { total, activas, resueltas, tasaResolucion };
   }, [filteredAlertas]);
 
+  const resolutionKpi: ResolutionRateKpi = useMemo(() => {
+    const currentTotal = filteredAlertas.length;
+    const currentResolved = filteredAlertas.filter((a) => a.estado === 'Resuelta').length;
+    const currentRate =
+      currentTotal > 0 ? Math.round((currentResolved / currentTotal) * 100) : null;
+
+    const previousTotal = previousAlertas.length;
+    const previousResolved = previousAlertas.filter((a) => a.estado === 'Resuelta').length;
+    const previousRate =
+      previousTotal > 0 ? Math.round((previousResolved / previousTotal) * 100) : null;
+
+    const deltaPp =
+      currentRate !== null && previousRate !== null ? currentRate - previousRate : null;
+
+    return {
+      currentRate,
+      currentResolved,
+      currentTotal,
+      previousRate,
+      previousTotal,
+      deltaPp,
+    };
+  }, [filteredAlertas, previousAlertas]);
+
+  const planVsRealRows = useMemo(() => {
+    const complianceBySystem = new Map(complianceRows.map((r) => [r.id_sistema, r]));
+    const instNameBySystem = new Map(
+      filteredInstalaciones.map((i) => [i.id_sistema, i.nombre]),
+    );
+    const nowMs = clockTickMs + serverOffsetMs;
+
+    return filteredCultivos
+      .filter((c) => c.estado !== 'Inactivo')
+      .map((cult) => {
+        const matchedCrop = findCropByName(cult.nombre_planta);
+        const progress = computeCropProgress(
+          cult.nombre_planta,
+          cult.fecha_siembra,
+          cult.estado,
+          nowMs,
+        );
+        const countdown = computeHarvestCountdown(
+          cult.nombre_planta,
+          cult.fecha_siembra,
+          cult.estado,
+          nowMs,
+        );
+        const harvestWindow = matchedCrop
+          ? computeHarvestEstimate(matchedCrop, cult.fecha_siembra)
+          : null;
+        const sysCompliance = complianceBySystem.get(cult.id_sistema);
+
+        const hasWaterSensor = filteredSensores.some(
+          (s) => s.id_sistema === cult.id_sistema && s.tipo_variable === 'consumo_hidrico',
+        );
+        const waterReadings = filteredMediciones.filter(
+          (m) => m.id_sistema === cult.id_sistema && m.tipo_variable === 'consumo_hidrico',
+        );
+        const waterTotalL =
+          waterReadings.length > 0
+            ? Number(waterReadings.reduce((acc, m) => acc + m.valor, 0).toFixed(1))
+            : null;
+
+        let waterStatusLabel = 'Sin sensor';
+        if (hasWaterSensor) {
+          waterStatusLabel =
+            waterTotalL !== null ? `${waterTotalL} L` : 'Sin lecturas';
+        }
+
+        return {
+          id: cult.id,
+          id_cultivo: cult.id_cultivo,
+          nombre_planta: cult.nombre_planta,
+          estado: cult.estado,
+          fecha_siembra: cult.fecha_siembra,
+          instalacionLabel: cult.id_sistema
+            ? `${instNameBySystem.get(cult.id_sistema) ?? cult.id_sistema} (${cult.id_sistema})`
+            : 'Sin instalación',
+          progressLabel: progress ? progress.label : 'Especie personalizada',
+          isNearHarvest: progress?.isNearHarvest ?? false,
+          countdownLabel: countdown.label,
+          countdownStatus: countdown.status,
+          harvestLabel: harvestWindow
+            ? `${harvestWindow.minDateLabel} – ${harvestWindow.maxDateLabel}`
+            : 'Especie personalizada',
+          compliancePct: sysCompliance?.compliancePct ?? null,
+          waterStatusLabel,
+          hasWaterValue: hasWaterSensor && waterTotalL !== null,
+        };
+      });
+  }, [
+    filteredCultivos,
+    filteredInstalaciones,
+    filteredSensores,
+    filteredMediciones,
+    complianceRows,
+    clockTickMs,
+    serverOffsetMs,
+  ]);
+
   const integrityRate = useMemo(() => {
     if (filteredMediciones.length === 0) return 100;
     return Math.round((verifiedCount / filteredMediciones.length) * 100);
@@ -565,7 +671,7 @@ export default function ManagementReport({
   const operationStable = alertSummary.activas === 0;
 
   return (
-    <section className="print-only-container space-y-6 print:mb-0 print:px-[14mm] print:py-[12mm]">
+    <section className="view-stagger print-only-container space-y-6 print:mb-0 print:px-[14mm] print:py-[12mm]">
       {/* Encabezado editorial exclusivo para impresión / PDF */}
       <div className="mb-6 hidden flex-col items-center text-center print:flex">
         <p className="text-lg font-bold tracking-tight text-[#1B432C]">AquaPlants · AquaBrain</p>
@@ -740,10 +846,102 @@ export default function ManagementReport({
         <ReportExecutiveSummary
           summaryLines={executiveSummaryLines}
           deltas={periodDeltas}
+          resolutionKpi={resolutionKpi}
           trafficLight={cropTrafficLight}
           reliability={dataReliability}
         />
       )}
+
+      {/* Plan vs. Real por Ciclo de Cultivo */}
+      <div className="print-break-inside-avoid rounded-3xl border-0 bg-white p-6 shadow-[0_2px_12px_rgba(15,23,42,0.03)]">
+        <div className="flex flex-col justify-between gap-2 sm:flex-row sm:items-center">
+          <h3 className="text-base font-semibold text-slate-900">
+            Plan vs. Real por Ciclo de Cultivo ({planVsRealRows.length})
+          </h3>
+          <p className="text-xs font-medium text-slate-500">
+            Avance fenológico estimado vs. cumplimiento de banda óptima y consumo hídrico del período
+          </p>
+        </div>
+        <div className="print-table-wrapper mt-4 overflow-x-auto">
+          <table className="w-full border-collapse text-left text-sm">
+            <thead>
+              <tr className="bg-slate-50/70 text-[11px] font-semibold tracking-wider text-slate-400 uppercase">
+                <th className="px-4 py-3">Cultivo / Instalación</th>
+                <th className="px-4 py-3">Avance del ciclo</th>
+                <th className="px-4 py-3">Ventana estimada de cosecha</th>
+                <th className="px-4 py-3 text-right">% Banda óptima</th>
+                <th className="px-4 py-3 text-right">Consumo hídrico</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {planVsRealRows.length === 0 ? (
+                <tr>
+                  <td colSpan={5} className="px-4 py-6 text-center text-sm text-slate-500">
+                    No hay cultivos activos o en cosecha en el alcance seleccionado.
+                  </td>
+                </tr>
+              ) : (
+                planVsRealRows.map((row) => (
+                  <tr key={row.id} className="hover:bg-slate-50/70">
+                    <td className="px-4 py-3">
+                      <p className="font-semibold text-slate-900">
+                        {row.nombre_planta}{' '}
+                        <span className="font-normal text-slate-500 tabular-nums">
+                          ({row.id_cultivo})
+                        </span>
+                      </p>
+                      <p className="text-xs text-slate-500 tabular-nums">
+                        {row.instalacionLabel} · Siembra: {row.fecha_siembra}
+                      </p>
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-3 tabular-nums">
+                      <span
+                        className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                          row.isNearHarvest
+                            ? 'bg-[#E2EFE6] text-[#1B432C]'
+                            : 'bg-[#F4F6F5] text-slate-700'
+                        }`}
+                      >
+                        {row.progressLabel}
+                      </span>
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-3 text-xs text-slate-600 tabular-nums">
+                      <p>{row.harvestLabel}</p>
+                      {row.countdownStatus !== 'unknown' && (
+                        <p
+                          className={`mt-0.5 font-semibold ${
+                            row.countdownStatus === 'in_window'
+                              ? 'text-[#1B432C]'
+                              : row.countdownStatus === 'overdue'
+                                ? 'text-[#5C3419]'
+                                : 'text-slate-500'
+                          }`}
+                        >
+                          {row.countdownLabel}
+                        </p>
+                      )}
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-3 text-right font-semibold text-slate-900 tabular-nums">
+                      {row.compliancePct !== null ? `${row.compliancePct}%` : '—'}
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-3 text-right text-xs tabular-nums">
+                      <span
+                        className={
+                          row.hasWaterValue
+                            ? 'font-semibold text-slate-900'
+                            : 'text-slate-500'
+                        }
+                      >
+                        {row.waterStatusLabel}
+                      </span>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
 
       {/* 1. Resumen Operativo por Instalación */}
       <div className="print-break-inside-avoid rounded-3xl border-0 bg-white p-6 shadow-[0_2px_12px_rgba(15,23,42,0.03)]">

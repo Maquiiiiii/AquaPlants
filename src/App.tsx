@@ -1,9 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
-  BarChart3,
   Cpu,
   FileText,
-  Folder,
   Layers,
   LayoutGrid,
   LogOut,
@@ -23,7 +21,7 @@ import { useAuth } from './context/AuthContext';
 import { subscribeAlertas } from './services/iotService';
 
 type ActiveTab = 'dashboard' | 'crud' | 'iot' | 'report' | 'audit';
-type MenuValue = ActiveTab | 'sec-operacion' | 'sec-analisis';
+type MenuValue = ActiveTab | 'sec-general' | 'sec-operacion' | 'sec-analisis';
 
 interface TabMeta {
   id: ActiveTab;
@@ -68,6 +66,9 @@ export default function App() {
 
   // Navegación del shell autenticado
   const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
+  const [crudInitialTab, setCrudInitialTab] = useState<'instalaciones' | 'cultivos' | 'sensores'>(
+    'instalaciones',
+  );
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [activeAlertsCount, setActiveAlertsCount] = useState(0);
 
@@ -83,7 +84,7 @@ export default function App() {
       return;
     }
     const unsub = subscribeAlertas(
-      null,
+      200,
       (alertas) => setActiveAlertsCount(alertas.filter((a) => a.estado === 'Activa').length),
       () => {},
       profile,
@@ -112,19 +113,17 @@ export default function App() {
     }
   }, [allowedTabs, activeTab]);
 
-  const menuItems = useMemo<BranchedMenuItem[]>(
+  const menuItems = useMemo<BranchedMenuItem<MenuValue>[]>(
     () => {
-      const items: BranchedMenuItem[] = [
+      const items: BranchedMenuItem<MenuValue>[] = [
         {
           value: 'sec-general',
           label: 'General',
-          icon: Folder,
-          defaultOpen: true,
           children: [
             {
               value: 'dashboard',
               label: 'Dashboard Operativo',
-              icon: LayoutGrid,
+              icon: <LayoutGrid className="h-4 w-4" strokeWidth={1.75} />,
               badge: activeAlertsCount,
             },
           ],
@@ -132,12 +131,20 @@ export default function App() {
         {
           value: 'sec-operacion',
           label: 'Operación',
-          icon: Folder,
-          defaultOpen: true,
           children: [
-            { value: 'crud', label: 'Gestión de Operaciones', icon: Layers },
+            {
+              value: 'crud',
+              label: 'Gestión de Operaciones',
+              icon: <Layers className="h-4 w-4" strokeWidth={1.75} />,
+            },
             ...(isAdmin
-              ? [{ value: 'iot' as const, label: 'Simulador de Campo', icon: Cpu }]
+              ? [
+                  {
+                    value: 'iot' as const,
+                    label: 'Simulador de Campo',
+                    icon: <Cpu className="h-4 w-4" strokeWidth={1.75} />,
+                  },
+                ]
               : []),
           ],
         },
@@ -147,13 +154,21 @@ export default function App() {
         items.push({
           value: 'sec-analisis',
           label: 'Análisis y Control',
-          icon: BarChart3,
-          defaultOpen: true,
           dividerBefore: true,
           children: [
-            { value: 'report', label: 'Informe de Gestión', icon: FileText },
+            {
+              value: 'report',
+              label: 'Informe de Gestión',
+              icon: <FileText className="h-4 w-4" strokeWidth={1.75} />,
+            },
             ...(isAdmin
-              ? [{ value: 'audit' as const, label: 'Auditoría', icon: ShieldCheck }]
+              ? [
+                  {
+                    value: 'audit' as const,
+                    label: 'Auditoría',
+                    icon: <ShieldCheck className="h-4 w-4" strokeWidth={1.75} />,
+                  },
+                ]
               : []),
           ],
         });
@@ -173,7 +188,7 @@ export default function App() {
   const ActiveIcon = activeItem.icon;
 
   const handleSelectMenu = (val: MenuValue) => {
-    if (val === 'sec-operacion' || val === 'sec-analisis') return;
+    if (val === 'sec-general' || val === 'sec-operacion' || val === 'sec-analisis') return;
     setActiveTab(val);
     setMobileMenuOpen(false);
   };
@@ -241,12 +256,17 @@ export default function App() {
           {/* Navegación con ramas botánicas y hojas animadas */}
           <div className="flex-1 overflow-y-auto pr-0.5">
             <BranchedMenu
-              items={menuItems as BranchedMenuItem<MenuValue>[]}
+              items={menuItems}
               activeValue={activeTab}
+              defaultOpen={[0, 1, 2]}
               onSelect={handleSelectMenu}
+              color="#F4F6F5"
+              accentColor="#22C55E"
+              lineColor="#2B4C3B"
               drawDuration={400}
-              trunk={20}
-              indent={48}
+              foldDuration={300}
+              trunk={12}
+              indent={32}
             />
           </div>
         </div>
@@ -307,39 +327,50 @@ export default function App() {
               </section>
             )}
 
-            {activeTab === 'dashboard' && (
-              <DashboardMonitor
-                profile={profile}
-                userUid={user.uid}
-                userEmail={user.email ?? 'desconocido'}
-              />
-            )}
+            <div key={activeTab} className="view-enter">
+              {activeTab === 'dashboard' && (
+                <DashboardMonitor
+                  profile={profile}
+                  userUid={user.uid}
+                  userEmail={user.email ?? 'desconocido'}
+                  onNavigateToCrud={
+                    allowedTabs.includes('crud')
+                      ? (tab) => {
+                          setCrudInitialTab(tab);
+                          setActiveTab('crud');
+                        }
+                      : undefined
+                  }
+                />
+              )}
 
-            {activeTab === 'crud' && (
-              <CrudManager
-                profile={profile}
-                userUid={user.uid}
-                userEmail={user.email ?? 'desconocido'}
-              />
-            )}
+              {activeTab === 'crud' && (
+                <CrudManager
+                  profile={profile}
+                  userUid={user.uid}
+                  userEmail={user.email ?? 'desconocido'}
+                  initialTab={crudInitialTab}
+                />
+              )}
 
-            {activeTab === 'iot' && isAdmin && (
-              <IotSimulator
-                profile={profile}
-                userUid={user.uid}
-                userEmail={user.email ?? 'desconocido'}
-              />
-            )}
+              {activeTab === 'iot' && isAdmin && (
+                <IotSimulator
+                  profile={profile}
+                  userUid={user.uid}
+                  userEmail={user.email ?? 'desconocido'}
+                />
+              )}
 
-            {activeTab === 'report' && canViewReport && (
-              <ManagementReport
-                profile={profile}
-                userUid={user.uid}
-                userEmail={user.email ?? 'desconocido'}
-              />
-            )}
+              {activeTab === 'report' && canViewReport && (
+                <ManagementReport
+                  profile={profile}
+                  userUid={user.uid}
+                  userEmail={user.email ?? 'desconocido'}
+                />
+              )}
 
-            {activeTab === 'audit' && isAdmin && <SecurityAudit profile={profile} />}
+              {activeTab === 'audit' && isAdmin && <SecurityAudit profile={profile} />}
+            </div>
           </div>
         </div>
         </div>

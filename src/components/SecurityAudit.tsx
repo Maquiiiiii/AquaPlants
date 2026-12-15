@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Check,
   CheckCircle2,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Copy,
@@ -122,6 +124,296 @@ function getActionBadgeClass(accion: string): string {
     return 'bg-[#F3E5D8] text-[#5C3419]';
   }
   return 'bg-[#E2EFE6] text-[#1B432C]';
+}
+
+interface InstallationMultiSelectProps {
+  instalaciones: Instalacion[];
+  selectedIds: string[];
+  disabled?: boolean;
+  onToggle: (idSistema: string) => void;
+  onClear: () => void;
+}
+
+function normalizeMultiSearch(text: string): string {
+  return text
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+}
+
+function InstallationMultiSelect({
+  instalaciones,
+  selectedIds,
+  disabled = false,
+  onToggle,
+  onClear,
+}: InstallationMultiSelectProps) {
+  const [open, setOpen] = useState(false);
+  const [isRendered, setIsRendered] = useState(false);
+  const [isClosing, setIsClosing] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [menuPos, setMenuPos] = useState<{
+    top: number;
+    left: number;
+    width: number;
+    openUpward: boolean;
+  } | null>(null);
+
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  const showSearch = instalaciones.length > 4;
+
+  const filteredInstalaciones = useMemo(() => {
+    if (!showSearch) return instalaciones;
+    const q = normalizeMultiSearch(searchQuery.trim());
+    if (!q) return instalaciones;
+    return instalaciones.filter(
+      (inst) =>
+        normalizeMultiSearch(inst.id_sistema).includes(q) ||
+        normalizeMultiSearch(inst.nombre).includes(q),
+    );
+  }, [instalaciones, searchQuery, showSearch]);
+
+  const closeMenu = useCallback(() => {
+    setOpen(false);
+    setSearchQuery('');
+  }, []);
+
+  const updatePosition = useCallback(() => {
+    const trigger = triggerRef.current;
+    if (!trigger) return;
+    const rect = trigger.getBoundingClientRect();
+    const estimatedHeight = Math.min(
+      320,
+      Math.max(110, filteredInstalaciones.length * 40 + (showSearch ? 96 : 52)),
+    );
+    const spaceBelow = window.innerHeight - rect.bottom;
+    const spaceAbove = rect.top;
+    const openUpward = spaceBelow < estimatedHeight && spaceAbove > spaceBelow;
+
+    setMenuPos({
+      top: openUpward ? rect.top - 6 : rect.bottom + 6,
+      left: rect.left,
+      width: Math.max(rect.width, 260),
+      openUpward,
+    });
+  }, [filteredInstalaciones.length, showSearch]);
+
+  useLayoutEffect(() => {
+    if (open) {
+      setIsRendered(true);
+      setIsClosing(false);
+      updatePosition();
+      return;
+    }
+
+    if (!isRendered) return;
+    setIsClosing(true);
+    const timer = window.setTimeout(() => {
+      setIsRendered(false);
+      setIsClosing(false);
+      setMenuPos(null);
+    }, 160);
+    return () => window.clearTimeout(timer);
+  }, [open, isRendered, updatePosition]);
+
+  useEffect(() => {
+    if (!open) return;
+
+    let focusRaf = 0;
+    if (showSearch) {
+      focusRaf = window.requestAnimationFrame(() => {
+        searchInputRef.current?.focus();
+      });
+    }
+
+    const handleMouseDown = (event: MouseEvent) => {
+      const target = event.target as Node;
+      const inTrigger = containerRef.current?.contains(target) ?? false;
+      const inMenu = menuRef.current?.contains(target) ?? false;
+      if (!inTrigger && !inMenu) {
+        closeMenu();
+      }
+    };
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.stopPropagation();
+        closeMenu();
+        triggerRef.current?.focus();
+      }
+    };
+
+    const handleReposition = () => updatePosition();
+
+    document.addEventListener('mousedown', handleMouseDown);
+    document.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('resize', handleReposition);
+    window.addEventListener('scroll', handleReposition, true);
+    return () => {
+      if (focusRaf) window.cancelAnimationFrame(focusRaf);
+      document.removeEventListener('mousedown', handleMouseDown);
+      document.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('resize', handleReposition);
+      window.removeEventListener('scroll', handleReposition, true);
+    };
+  }, [open, showSearch, closeMenu, updatePosition]);
+
+  const triggerLabel = useMemo(() => {
+    if (selectedIds.length === 0) return 'Sin instalaciones';
+    if (selectedIds.length <= 2) {
+      return selectedIds
+        .map((id) => {
+          const found = instalaciones.find((inst) => inst.id_sistema === id);
+          return found ? `${found.id_sistema} · ${found.nombre}` : id;
+        })
+        .join(', ');
+    }
+    return `${selectedIds.length} instalaciones asignadas`;
+  }, [instalaciones, selectedIds]);
+
+  return (
+    <div ref={containerRef} className="relative w-full min-w-[230px] max-w-[300px]">
+      <button
+        ref={triggerRef}
+        type="button"
+        aria-expanded={open}
+        aria-haspopup="listbox"
+        disabled={disabled}
+        onClick={() => {
+          if (disabled) return;
+          if (open) {
+            closeMenu();
+          } else {
+            setOpen(true);
+          }
+        }}
+        className="flex w-full items-center justify-between gap-2 rounded-xl border-0 bg-[#F4F6F5] px-3.5 py-2.5 text-left text-xs font-medium text-slate-800 outline-none transition-colors hover:bg-[#ECF0EE] focus-visible:ring-2 focus-visible:ring-[#00753A]/30 disabled:cursor-not-allowed disabled:opacity-55"
+      >
+        <span
+          className={`min-w-0 flex-1 truncate ${
+            selectedIds.length === 0 ? 'text-slate-400' : 'text-slate-800'
+          }`}
+        >
+          {triggerLabel}
+        </span>
+        <ChevronDown
+          className={`h-4 w-4 shrink-0 text-slate-500 transition-transform duration-200 ${
+            open ? 'rotate-180' : ''
+          }`}
+          strokeWidth={1.75}
+        />
+      </button>
+
+      {isRendered &&
+        menuPos &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            ref={menuRef}
+            style={{
+              position: 'fixed',
+              top: menuPos.top,
+              left: menuPos.left,
+              width: menuPos.width,
+              transform: menuPos.openUpward ? 'translateY(-100%)' : undefined,
+            }}
+            className={`z-[9999] flex max-h-80 flex-col overflow-hidden rounded-2xl border border-slate-100 bg-white shadow-xl ${
+              menuPos.openUpward ? 'origin-bottom' : 'origin-top'
+            } ${isClosing ? 'dropdown-panel-exit' : 'dropdown-panel-enter'}`}
+          >
+            {showSearch && (
+              <div className="sticky top-0 z-10 border-b border-slate-100 bg-white px-2.5 py-2">
+                <div className="flex items-center gap-2 rounded-xl bg-[#F4F6F5] px-3 py-1.5 focus-within:bg-[#ECF0EE]">
+                  <Search className="h-3.5 w-3.5 shrink-0 text-slate-400" strokeWidth={2} />
+                  <input
+                    ref={searchInputRef}
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Buscar por código o nombre..."
+                    aria-label="Buscar por código o nombre"
+                    className="min-w-0 flex-1 bg-transparent text-xs font-medium text-slate-800 placeholder:text-slate-400 focus:outline-none"
+                  />
+                  {searchQuery.length > 0 && (
+                    <button
+                      type="button"
+                      aria-label="Limpiar búsqueda"
+                      onClick={() => {
+                        setSearchQuery('');
+                        searchInputRef.current?.focus();
+                      }}
+                      className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-slate-400 transition-colors hover:bg-slate-200/70 hover:text-slate-700"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            <ul role="listbox" aria-multiselectable="true" className="custom-scrollbar flex-1 overflow-y-auto py-1.5">
+              {filteredInstalaciones.length === 0 ? (
+                <li className="px-3.5 py-3 text-center text-xs text-slate-400">
+                  Sin coincidencias para «{searchQuery.trim()}»
+                </li>
+              ) : (
+                filteredInstalaciones.map((inst) => {
+                  const selected = selectedIds.includes(inst.id_sistema);
+                  return (
+                    <li key={inst.id_sistema} role="none">
+                      <label className="flex cursor-pointer items-center gap-2.5 px-3.5 py-2 text-xs transition-colors hover:bg-slate-50">
+                        <input
+                          type="checkbox"
+                          checked={selected}
+                          disabled={disabled}
+                          onChange={() => onToggle(inst.id_sistema)}
+                          className="sr-only"
+                        />
+                        <span
+                          aria-hidden="true"
+                          className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors ${
+                            selected
+                              ? 'border-[#00753A] bg-[#00753A] text-white'
+                              : 'border-slate-300 bg-white text-transparent'
+                          }`}
+                        >
+                          <Check className="h-3 w-3" strokeWidth={2.5} />
+                        </span>
+                        <span className="min-w-0 flex-1 truncate">
+                          <span className="font-mono text-[11px] font-semibold text-slate-500 tabular-nums">
+                            {inst.id_sistema}
+                          </span>
+                          <span className="ml-1.5 font-medium text-slate-800">{inst.nombre}</span>
+                        </span>
+                      </label>
+                    </li>
+                  );
+                })
+              )}
+            </ul>
+
+            <div className="flex items-center justify-between border-t border-slate-100 bg-slate-50/60 px-3 py-2">
+              <span className="text-[11px] text-slate-500 tabular-nums">
+                {selectedIds.length} seleccionadas
+              </span>
+              <button
+                type="button"
+                disabled={disabled || selectedIds.length === 0}
+                onClick={onClear}
+                className="rounded-lg px-2 py-1 text-[11px] font-semibold text-[#00753A] transition-colors hover:bg-[#E2EFE6] disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                Limpiar selección
+              </button>
+            </div>
+          </div>,
+          document.body,
+        )}
+    </div>
+  );
 }
 
 export default function SecurityAudit({ profile }: SecurityAuditProps) {
@@ -313,6 +605,21 @@ export default function SecurityAudit({ profile }: SecurityAuditProps) {
         [uid]: {
           ...current,
           instalaciones_asignadas: nextList,
+        },
+      };
+    });
+  }
+
+  function handleClearUserInstallations(uid: string) {
+    setRbacFeedback(null);
+    setUsersDrafts((prev) => {
+      const current = prev[uid];
+      if (!current) return prev;
+      return {
+        ...prev,
+        [uid]: {
+          ...current,
+          instalaciones_asignadas: [],
         },
       };
     });
@@ -518,7 +825,7 @@ export default function SecurityAudit({ profile }: SecurityAuditProps) {
   }
 
   return (
-    <section className="space-y-6">
+    <section className="view-stagger space-y-6">
       {/* Encabezado */}
       <div>
         <h2 className="text-xl font-bold tracking-tight text-slate-900">
@@ -732,32 +1039,15 @@ export default function SecurityAudit({ profile }: SecurityAuditProps) {
                                 No hay instalaciones registradas.
                               </span>
                             ) : (
-                              <div className="flex flex-wrap gap-1.5">
-                                {instalaciones.map((inst) => {
-                                  const selected = draft.instalaciones_asignadas.includes(
-                                    inst.id_sistema,
-                                  );
-                                  return (
-                                    <button
-                                      key={inst.id_sistema}
-                                      type="button"
-                                      disabled={isSaving}
-                                      onClick={() =>
-                                        handleToggleUserInstallation(u.uid, inst.id_sistema)
-                                      }
-                                      className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-[11px] font-semibold transition-colors disabled:opacity-50 ${
-                                        selected
-                                          ? 'bg-[#E2EFE6] text-[#1B432C]'
-                                          : 'bg-[#F4F6F5] text-slate-600 hover:bg-slate-200/70'
-                                      }`}
-                                    >
-                                      {selected && <Check className="h-3 w-3 text-[#00753A]" />}
-                                      <span className="tabular-nums">{inst.id_sistema}</span>
-                                      <span className="font-normal opacity-80">· {inst.nombre}</span>
-                                    </button>
-                                  );
-                                })}
-                              </div>
+                              <InstallationMultiSelect
+                                instalaciones={instalaciones}
+                                selectedIds={draft.instalaciones_asignadas}
+                                disabled={isSaving}
+                                onToggle={(idSistema) =>
+                                  handleToggleUserInstallation(u.uid, idSistema)
+                                }
+                                onClear={() => handleClearUserInstallations(u.uid)}
+                              />
                             )
                           ) : (
                             <span className="inline-flex rounded-full bg-[#DCE7E1] px-3 py-1 text-xs font-semibold text-[#1D3B2C]">

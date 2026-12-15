@@ -185,6 +185,97 @@
     break-inside: avoid;
     page-break-inside: avoid;
   }
+
+  .view-enter,
+  .view-stagger > * {
+    animation: none !important;
+    opacity: 1 !important;
+    transform: none !important;
+  }
+
+  .alert-accordion {
+    transition: none !important;
+  }
+
+  .animate-backdrop-in,
+  .animate-backdrop-out,
+  .animate-modal-in,
+  .animate-modal-out {
+    animation: none !important;
+    opacity: 1 !important;
+    transform: none !important;
+  }
+}
+
+@keyframes viewReveal {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.view-enter {
+  animation: viewReveal 260ms cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+
+.view-stagger > * {
+  animation: viewReveal 260ms cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+
+.view-stagger > *:nth-child(1) {
+  animation-delay: 0ms;
+}
+
+.view-stagger > *:nth-child(2) {
+  animation-delay: 45ms;
+}
+
+.view-stagger > *:nth-child(3) {
+  animation-delay: 90ms;
+}
+
+.view-stagger > *:nth-child(4) {
+  animation-delay: 135ms;
+}
+
+.view-stagger > *:nth-child(5),
+.view-stagger > *:nth-child(n + 6) {
+  animation-delay: 180ms;
+}
+
+@keyframes dropdownEnter {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes dropdownExit {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.97);
+  }
+}
+
+.dropdown-panel-enter {
+  animation: dropdownEnter 180ms cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+
+.dropdown-panel-exit {
+  pointer-events: none;
+  animation: dropdownExit 150ms cubic-bezier(0.23, 1, 0.32, 1) forwards;
 }
 
 @keyframes modalBackdropIn {
@@ -232,7 +323,7 @@
 }
 
 .animate-backdrop-out {
-  animation: modalBackdropOut 200ms ease-in forwards;
+  animation: modalBackdropOut 180ms ease-in forwards;
 }
 
 .animate-modal-in {
@@ -240,14 +331,30 @@
 }
 
 .animate-modal-out {
-  animation: modalCardOut 200ms ease-in forwards;
+  animation: modalCardOut 180ms ease-in forwards;
+}
+
+@keyframes subTabContentIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-tab-panel-in {
+  animation: subTabContentIn 190ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .animate-backdrop-in,
   .animate-backdrop-out,
   .animate-modal-in,
-  .animate-modal-out {
+  .animate-modal-out,
+  .animate-tab-panel-in {
     animation-duration: 75ms;
   }
 }

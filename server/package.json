@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "node --watch --experimental-strip-types src/index.ts",
+    "dev": "npm run build && node dist/index.js",
     "build": "tsc -p tsconfig.json",
     "start": "node dist/index.js",
     "test": "tsc -p tsconfig.json && node --test dist/cryptoEngine.test.js dist/hmacEngine.test.js dist/adminRolePolicy.test.js dist/auditEngine.test.js dist/granularAuthPolicy.test.js dist/domainValidation.test.js dist/authSecurityPolicy.test.js dist/deviceAuth.test.js dist/crudIntegrity.test.js dist/telemetryBatchIdempotency.test.js"

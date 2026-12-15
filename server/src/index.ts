@@ -72,7 +72,9 @@ import { createRateLimiter } from './rateLimiter.js';
 dotenv.config();
 
 const PORT = Number(process.env.PORT ?? 4000);
-const ALLOWED_ORIGINS = (process.env.CORS_ORIGIN ?? 'http://localhost:5173')
+const DEFAULT_CORS_ORIGINS =
+  'http://localhost:5173,https://aquaplants-24f92.web.app,https://aquaplants-24f92.firebaseapp.com';
+const ALLOWED_ORIGINS = (process.env.CORS_ORIGINS ?? process.env.CORS_ORIGIN ?? DEFAULT_CORS_ORIGINS)
   .split(',')
   .map((origin) => origin.trim())
   .filter(Boolean);

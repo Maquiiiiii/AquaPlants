@@ -45,6 +45,7 @@ import {
 } from '../types/domain';
 
 const OFFLINE_QUEUE_STORAGE_KEY = 'aquaplants_offline_queue_v1';
+const OFFLINE_SYNC_BATCH_LIMIT = 100;
 const STRESS_TEST_TOTAL = 50;
 
 interface OfflineMedicionPayload {
@@ -232,14 +233,18 @@ export async function sincronizarColaOffline(
   let deduplicadas = 0;
 
   if (validInputs.length > 0) {
-    try {
-      const { metrics } = await ingestTelemetryBatchWithMetrics<ProcesarMedicionResult>(validInputs);
-      sincronizadas = metrics.inserted;
-      deduplicadas = metrics.deduplicated;
-      alertasGeneradas = metrics.alertsCreated;
-    } catch {
-      fallidas += validCiphers.length;
-      remainingFailed.push(...validCiphers);
+    for (let i = 0; i < validInputs.length; i += OFFLINE_SYNC_BATCH_LIMIT) {
+      const inputChunk = validInputs.slice(i, i + OFFLINE_SYNC_BATCH_LIMIT);
+      const cipherChunk = validCiphers.slice(i, i + OFFLINE_SYNC_BATCH_LIMIT);
+      try {
+        const { metrics } = await ingestTelemetryBatchWithMetrics<ProcesarMedicionResult>(inputChunk);
+        sincronizadas += metrics.inserted;
+        deduplicadas += metrics.deduplicated;
+        alertasGeneradas += metrics.alertsCreated;
+      } catch {
+        fallidas += cipherChunk.length;
+        remainingFailed.push(...cipherChunk);
+      }
     }
   }
 
@@ -351,7 +356,9 @@ export function subscribeMediciones(
           : query(collection(firestore, 'mediciones'), orderBy('timestamp', 'desc')),
       ]
     : sysChunks.map((chunk) =>
-        query(collection(firestore, 'mediciones'), where('id_sistema', 'in', chunk)),
+        maxRecords !== null && maxRecords > 0
+          ? query(collection(firestore, 'mediciones'), where('id_sistema', 'in', chunk), limit(maxRecords))
+          : query(collection(firestore, 'mediciones'), where('id_sistema', 'in', chunk)),
       );
 
   const chunkResults = new Map<number, Medicion[]>();
@@ -436,7 +443,9 @@ export function subscribeAlertas(
           : query(collection(firestore, 'alertas'), orderBy('timestamp', 'desc')),
       ]
     : sysChunks.map((chunk) =>
-        query(collection(firestore, 'alertas'), where('id_sistema', 'in', chunk)),
+        maxRecords !== null && maxRecords > 0
+          ? query(collection(firestore, 'alertas'), where('id_sistema', 'in', chunk), limit(maxRecords))
+          : query(collection(firestore, 'alertas'), where('id_sistema', 'in', chunk)),
       );
 
   const chunkResults = new Map<number, Alerta[]>();

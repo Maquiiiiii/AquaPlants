@@ -16,6 +16,10 @@ dist-ssr
 .env
 .env.*
 !.env.example
+server/aquaplants-24f92-firebase-adminsdk-fbsvc-27162be9ef.json
+*firebase-adminsdk*.json
+*adminsdk*.json
+service-account*.json
 
 # Editor directories and files
 .vscode/*

@@ -137,8 +137,8 @@ export default function IotSimulator({ profile, userUid, userEmail }: IotSimulat
     if (!profile) return;
     const unsubInst = subscribeInstalaciones(setInstalaciones, setStreamError, profile);
     const unsubSen = subscribeSensores(setSensores, setStreamError, profile);
-    const unsubMed = subscribeMediciones(null, setMediciones, setStreamError, profile);
-    const unsubAle = subscribeAlertas(null, setAlertas, setStreamError, profile);
+    const unsubMed = subscribeMediciones(500, setMediciones, setStreamError, profile);
+    const unsubAle = subscribeAlertas(200, setAlertas, setStreamError, profile);
 
     return () => {
       unsubInst();
@@ -345,7 +345,7 @@ export default function IotSimulator({ profile, userUid, userEmail }: IotSimulat
   const recentAlertas = alertas.slice(0, 8);
 
   return (
-    <section className="space-y-6">
+    <section className="view-stagger space-y-6">
       {/* Cabecera */}
       <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
         <div>

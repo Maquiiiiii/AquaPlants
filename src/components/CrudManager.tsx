@@ -57,9 +57,13 @@ import {
   CROP_CATEGORIES,
   CROP_CATALOG,
   computeCropProgress,
+  computeHarvestCountdown,
   computeHarvestEstimate,
   findCropByName,
 } from '../data/cropCatalog';
+import { useAnimatedModal } from '../hooks/useAnimatedModal';
+import { logAuditEvent } from '../security/auditService';
+import { sanitizeInput } from '../security/cryptoService';
 import { formatVariableLabel } from '../utils/formatters';
 import AnimatedHeightPanel from './AnimatedHeightPanel';
 import CustomSelect from './CustomSelect';
@@ -74,52 +78,89 @@ const SENSOR_VARIABLE_OPTIONS: { value: TipoVariable; label: string }[] = [
   { value: 'nivel_reservorio', label: 'Nivel de reservorio (% — HC-SR04)' },
 ];
 
-const SENSOR_ID_PLACEHOLDERS: Record<TipoVariable, string> = {
-  caudal: 'Ej: Sensor Caudal — Torre A Línea Principal',
-  nutrientes: 'Ej: Sonda Nutrientes — Estanque 1',
-  consumo_hidrico: 'Ej: Flujómetro Consumo — Módulo Norte',
-  fotoperiodo: 'Ej: Sensor Luz LED — Nivel 2',
-  temperatura: 'Ej: Termómetro Ambiente — Invernadero 1',
-  humedad: 'Ej: Sensor AHT10 Humedad — Torre A',
-  nivel_reservorio: 'Ej: Sensor HC-SR04 Nivel — Estanque Principal',
-};
+const FAILED_HARVEST_CAUSES = [
+  { value: 'Falla de bomba / riego', label: 'Falla de bomba / riego' },
+  { value: 'Estrés térmico / ambiental', label: 'Estrés térmico / ambiental' },
+  { value: 'Plaga u hongo', label: 'Plaga u hongo' },
+  { value: 'Desequilibrio de nutrientes', label: 'Desequilibrio de nutrientes' },
+  { value: 'Otra causa', label: 'Otra causa' },
+];
+
+const INSTALLATION_PREFIXES = [
+  'Invernadero',
+  'Torre vertical',
+  'Sala indoor',
+  'Contenedor hidropónico',
+  'Módulo piloto',
+] as const;
+
+const INSTALLATION_TYPE_OPTIONS = [
+  ...INSTALLATION_PREFIXES.map((tipo) => ({ value: tipo, label: tipo })),
+  { value: '', label: 'Personalizado (sin prefijo)' },
+];
+
+const MAX_INSTALLATION_NAME_LEN = 150;
+
+function parseInstallationName(fullName: string): { tipo: string; sufijo: string } {
+  const trimmed = fullName.trim();
+  const lower = trimmed.toLowerCase();
+  for (const prefix of INSTALLATION_PREFIXES) {
+    const prefixLower = prefix.toLowerCase();
+    if (lower === prefixLower) {
+      return { tipo: prefix, sufijo: '' };
+    }
+    if (lower.startsWith(`${prefixLower} `)) {
+      return { tipo: prefix, sufijo: trimmed.slice(prefix.length + 1).trimStart() };
+    }
+  }
+  return { tipo: '', sufijo: trimmed };
+}
+
+function buildInstallationName(tipo: string, sufijo: string): string {
+  const cleanSuffix = sufijo.trim();
+  if (!tipo) {
+    return cleanSuffix.slice(0, MAX_INSTALLATION_NAME_LEN);
+  }
+  // Evita duplicar el prefijo si el usuario lo escribió manualmente
+  const strippedSuffix = cleanSuffix.toLowerCase().startsWith(`${tipo.toLowerCase()} `)
+    ? cleanSuffix.slice(tipo.length + 1).trimStart()
+    : cleanSuffix.toLowerCase() === tipo.toLowerCase()
+      ? ''
+      : cleanSuffix;
+
+  const combined = strippedSuffix ? `${tipo} ${strippedSuffix}` : tipo;
+  return combined.slice(0, MAX_INSTALLATION_NAME_LEN);
+}
+
+function generateNextCode(prefix: string, existingCodes: readonly string[]): string {
+  const escaped = prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const pattern = new RegExp(`^${escaped}-(\\d+)$`, 'i');
+  let maxNum = 0;
+  for (const raw of existingCodes) {
+    const match = raw.trim().match(pattern);
+    if (!match) continue;
+    const parsed = Number.parseInt(match[1], 10);
+    if (Number.isFinite(parsed) && parsed > maxNum) {
+      maxNum = parsed;
+    }
+  }
+  return `${prefix}-${String(maxNum + 1).padStart(3, '0')}`;
+}
+
+export type CrudTab = 'instalaciones' | 'cultivos' | 'sensores';
 
 interface CrudManagerProps {
   profile: UserProfile | null;
   userUid: string;
   userEmail: string;
+  initialTab?: CrudTab;
 }
-
-type CrudTab = 'instalaciones' | 'cultivos' | 'sensores';
 
 interface DeleteTarget {
   entity: CrudTab;
   id: string;
   code: string;
   label: string;
-}
-
-function useAnimatedModal(isOpen: boolean, exitDelayMs = 200) {
-  const [shouldRender, setShouldRender] = useState(isOpen);
-  const [isClosing, setIsClosing] = useState(false);
-
-  useEffect(() => {
-    if (isOpen) {
-      setShouldRender(true);
-      setIsClosing(false);
-      return;
-    }
-
-    if (!shouldRender) return;
-    setIsClosing(true);
-    const timer = window.setTimeout(() => {
-      setShouldRender(false);
-      setIsClosing(false);
-    }, exitDelayMs);
-    return () => window.clearTimeout(timer);
-  }, [isOpen, shouldRender, exitDelayMs]);
-
-  return { shouldRender, isClosing };
 }
 
 function inputClass(hasError = false): string {
@@ -138,7 +179,12 @@ const CREATE_LABEL: Record<CrudTab, string> = {
   sensores: 'Nuevo Sensor',
 };
 
-export default function CrudManager({ profile, userUid, userEmail }: CrudManagerProps) {
+export default function CrudManager({
+  profile,
+  userUid,
+  userEmail,
+  initialTab = 'instalaciones',
+}: CrudManagerProps) {
   const isAdmin = profile?.rol === 'Administrador';
   const actor: CrudActor = {
     uid: userUid,
@@ -146,7 +192,11 @@ export default function CrudManager({ profile, userUid, userEmail }: CrudManager
     rol: profile?.rol ?? 'Encargado de cultivo',
   };
 
-  const [activeTab, setActiveTab] = useState<CrudTab>('instalaciones');
+  const [activeTab, setActiveTab] = useState<CrudTab>(initialTab);
+
+  useEffect(() => {
+    setActiveTab(initialTab);
+  }, [initialTab]);
   const [searchQuery, setSearchQuery] = useState('');
   const [initialLoading, setInitialLoading] = useState(true);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -162,9 +212,29 @@ export default function CrudManager({ profile, userUid, userEmail }: CrudManager
 
   // Modales
   const [cryptoInspectInst, setCryptoInspectInst] = useState<Instalacion | null>(null);
+  const [cachedCryptoInst, setCachedCryptoInst] = useState<Instalacion | null>(null);
+  const activeCryptoInst = cryptoInspectInst ?? cachedCryptoInst;
+  const { shouldRender: isCryptoMounted, isClosing: isCryptoClosing } = useAnimatedModal(
+    Boolean(cryptoInspectInst),
+  );
   const [copiedField, setCopiedField] = useState<'ubicacion' | 'token' | null>(null);
+
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
+  const [cachedDeleteTarget, setCachedDeleteTarget] = useState<DeleteTarget | null>(null);
+  const activeDeleteTarget = deleteTarget ?? cachedDeleteTarget;
+  const { shouldRender: isDeleteMounted, isClosing: isDeleteClosing } = useAnimatedModal(
+    Boolean(deleteTarget),
+  );
   const [deleteBusy, setDeleteBusy] = useState(false);
+
+  const [failedHarvestTarget, setFailedHarvestTarget] = useState<Cultivo | null>(null);
+  const [cachedFailedHarvestTarget, setCachedFailedHarvestTarget] = useState<Cultivo | null>(null);
+  const activeFailedHarvestTarget = failedHarvestTarget ?? cachedFailedHarvestTarget;
+  const { shouldRender: isFailedHarvestMounted, isClosing: isFailedHarvestClosing } =
+    useAnimatedModal(Boolean(failedHarvestTarget));
+  const [failedHarvestCause, setFailedHarvestCause] = useState('Falla de bomba / riego');
+  const [failedHarvestNote, setFailedHarvestNote] = useState('');
+  const [failedHarvestBusy, setFailedHarvestBusy] = useState(false);
 
   // Modal contextual de detalle de instalación ("Qué hay dentro")
   const [detailInstIdSistema, setDetailInstIdSistema] = useState<string | null>(null);
@@ -211,9 +281,22 @@ export default function CrudManager({ profile, userUid, userEmail }: CrudManager
     if (subModal) setCachedSubModal(subModal);
   }, [subModal]);
 
+  useEffect(() => {
+    if (cryptoInspectInst) setCachedCryptoInst(cryptoInspectInst);
+  }, [cryptoInspectInst]);
+
+  useEffect(() => {
+    if (deleteTarget) setCachedDeleteTarget(deleteTarget);
+  }, [deleteTarget]);
+
+  useEffect(() => {
+    if (failedHarvestTarget) setCachedFailedHarvestTarget(failedHarvestTarget);
+  }, [failedHarvestTarget]);
+
   // Estado formulario Instalaciones + Todo-en-Uno inicial
   const [editingInstId, setEditingInstId] = useState<string | null>(null);
   const [instIdSistema, setInstIdSistema] = useState('');
+  const [instTipo, setInstTipo] = useState('Invernadero');
   const [instNombre, setInstNombre] = useState('');
   const [instUbicacion, setInstUbicacion] = useState('');
   const [instEstado, setInstEstado] = useState<EstadoConexion>('En línea');
@@ -397,7 +480,8 @@ export default function CrudManager({ profile, userUid, userEmail }: CrudManager
 
   function resetInstForm() {
     setEditingInstId(null);
-    setInstIdSistema('');
+    setInstIdSistema(generateNextCode('AQP', instalaciones.map((i) => i.id_sistema)));
+    setInstTipo('Invernadero');
     setInstNombre('');
     setInstUbicacion('');
     setInstEstado('En línea');
@@ -410,7 +494,12 @@ export default function CrudManager({ profile, userUid, userEmail }: CrudManager
 
   function resetCultForm() {
     setEditingCultId(null);
-    setCultIdCultivo('');
+    setCultIdCultivo(
+      generateNextCode('CUL', [
+        ...cultivos.map((c) => c.id_cultivo),
+        ...initialCultivos.map((d) => d.id_cultivo),
+      ]),
+    );
     setCultIdSistema('');
     setCultNombrePlanta('');
     setCultIsCustomCrop(false);
@@ -421,7 +510,12 @@ export default function CrudManager({ profile, userUid, userEmail }: CrudManager
 
   function resetSenForm() {
     setEditingSenId(null);
-    setSenIdSensor('');
+    setSenIdSensor(
+      generateNextCode('SEN', [
+        ...sensores.map((s) => s.id_sensor),
+        ...initialSensores.map((d) => d.id_sensor),
+      ]),
+    );
     setSenIdSistema('');
     setSenTipoVariable('caudal');
     setSenUmbralMin('10');
@@ -483,6 +577,7 @@ export default function CrudManager({ profile, userUid, userEmail }: CrudManager
       }
     }
 
+    const finalNombre = buildInstallationName(instTipo, instNombre);
     setInstErrors({});
     setInstBusy(true);
     try {
@@ -491,7 +586,7 @@ export default function CrudManager({ profile, userUid, userEmail }: CrudManager
           editingInstId,
           {
             id_sistema: instIdSistema,
-            nombre: instNombre,
+            nombre: finalNombre,
             ubicacion: instUbicacion,
             estado_conexion: instEstado,
           },
@@ -503,7 +598,7 @@ export default function CrudManager({ profile, userUid, userEmail }: CrudManager
         await createInstalacion(
           {
             id_sistema: targetIdSistema,
-            nombre: instNombre,
+            nombre: finalNombre,
             ubicacion: instUbicacion,
             estado_conexion: instEstado,
           },
@@ -538,7 +633,7 @@ export default function CrudManager({ profile, userUid, userEmail }: CrudManager
         }
         const createdSummary =
           initialCultivos.length > 0 || initialSensores.length > 0
-            ? `Instalación ${instNombre.trim()} creada con ${initialCultivos.length} ${
+            ? `Instalación ${finalNombre} creada con ${initialCultivos.length} ${
                 initialCultivos.length === 1 ? 'cultivo' : 'cultivos'
               } y ${initialSensores.length} ${
                 initialSensores.length === 1 ? 'sensor' : 'sensores'
@@ -743,6 +838,53 @@ export default function CrudManager({ profile, userUid, userEmail }: CrudManager
     }
   }
 
+  async function handleConfirmFailedHarvest(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (!failedHarvestTarget || failedHarvestBusy) return;
+    setFailedHarvestBusy(true);
+    setCultFeedback(null);
+    try {
+      const cleanNote = sanitizeInput(failedHarvestNote).trim();
+      await updateCultivo(
+        failedHarvestTarget.id,
+        {
+          id_cultivo: failedHarvestTarget.id_cultivo,
+          id_sistema: failedHarvestTarget.id_sistema,
+          nombre_planta: failedHarvestTarget.nombre_planta,
+          fecha_siembra: failedHarvestTarget.fecha_siembra,
+          estado: 'Inactivo',
+        },
+        actor,
+      );
+
+      const detalleBase = `[COSECHA FALLIDA] ${failedHarvestTarget.id_cultivo} (${failedHarvestTarget.nombre_planta}) en ${failedHarvestTarget.id_sistema || 'Sin sistema'} — Causa: ${failedHarvestCause}`;
+      const detalle = cleanNote ? `${detalleBase} · Nota: ${cleanNote}` : detalleBase;
+
+      await logAuditEvent({
+        uid: userUid,
+        email: profile?.email ?? userEmail,
+        rol: profile?.rol ?? 'Administrador',
+        accion: 'ACTUALIZAR_CULTIVO',
+        detalle,
+      });
+
+      setCultFeedback({
+        type: 'ok',
+        text: `Cosecha fallida reportada para ${failedHarvestTarget.id_cultivo}. Cultivo pasado a Inactivo.`,
+      });
+      setFailedHarvestTarget(null);
+      setFailedHarvestCause('Falla de bomba / riego');
+      setFailedHarvestNote('');
+    } catch (err) {
+      setCultFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'No se pudo reportar la falla de cosecha.',
+      });
+    } finally {
+      setFailedHarvestBusy(false);
+    }
+  }
+
   async function handleUnlinkCultivo(cult: Cultivo) {
     setDetailFeedback(null);
     setDetailBusy(true);
@@ -906,7 +1048,12 @@ export default function CrudManager({ profile, userUid, userEmail }: CrudManager
       setCultIdSistema(instIdSistema.trim());
     } else {
       setEditingCultId(null);
-      setCultIdCultivo(`CUL-${String(cultivos.length + initialCultivos.length + 1).padStart(3, '0')}`);
+      setCultIdCultivo(
+        generateNextCode('CUL', [
+          ...cultivos.map((c) => c.id_cultivo),
+          ...initialCultivos.map((d) => d.id_cultivo),
+        ]),
+      );
       setCultNombrePlanta('');
       setCultIsCustomCrop(false);
       setCultFechaSiembra(new Date().toISOString().slice(0, 10));
@@ -931,7 +1078,12 @@ export default function CrudManager({ profile, userUid, userEmail }: CrudManager
       setSenIdSistema(instIdSistema.trim());
     } else {
       setEditingSenId(null);
-      setSenIdSensor(`SEN-${String(sensores.length + initialSensores.length + 1).padStart(3, '0')}`);
+      setSenIdSensor(
+        generateNextCode('SEN', [
+          ...sensores.map((s) => s.id_sensor),
+          ...initialSensores.map((d) => d.id_sensor),
+        ]),
+      );
       setSenTipoVariable('caudal');
       setSenUmbralMin('10');
       setSenUmbralMax('50');
@@ -1227,19 +1379,23 @@ export default function CrudManager({ profile, userUid, userEmail }: CrudManager
     return (
       <>
         <div>
-          <label htmlFor="cult-id" className={LABEL_CLASS}>
-            Código cultivo
-          </label>
+          <div className="mb-1.5 flex items-center justify-between gap-2">
+            <label htmlFor="cult-id" className="text-xs font-semibold text-slate-700">
+              Código cultivo
+            </label>
+            {!editingCultId && subModal?.editIndex === undefined && (
+              <span className="text-[11px] font-medium text-[#1B432C]/80">
+                Generado automáticamente
+              </span>
+            )}
+          </div>
           <input
             id="cult-id"
             type="text"
+            readOnly
+            aria-readonly="true"
             value={cultIdCultivo}
-            onChange={(e) => {
-              setCultIdCultivo(e.target.value);
-              setCultErrors((p) => ({ ...p, id_cultivo: false }));
-            }}
-            placeholder="CUL-001"
-            className={inputClass(cultErrors.id_cultivo)}
+            className="w-full cursor-default select-all rounded-2xl border-0 bg-[#F4F6F5]/80 px-4 py-2.5 text-sm font-semibold text-slate-600 outline-none tabular-nums"
           />
         </div>
 
@@ -1257,6 +1413,8 @@ export default function CrudManager({ profile, userUid, userEmail }: CrudManager
               id="cult-sistema"
               value={cultIdSistema}
               placeholder="Sin asignar (disponible)"
+              searchable
+              searchPlaceholder="Buscar instalación por código o nombre..."
               hasError={cultErrors.id_sistema}
               onChange={(val) => {
                 setCultIdSistema(val);
@@ -1310,6 +1468,8 @@ export default function CrudManager({ profile, userUid, userEmail }: CrudManager
                   id="cult-planta"
                   value={selectValue}
                   placeholder="Selecciona una especie..."
+                  searchable
+                  searchPlaceholder="Buscar especie o categoría..."
                   hasError={cultErrors.nombre_planta && !cultIsCustomCrop}
                   onChange={(val) => {
                     if (val === '__custom__') {
@@ -1464,19 +1624,23 @@ export default function CrudManager({ profile, userUid, userEmail }: CrudManager
     return (
       <>
         <div>
-          <label htmlFor="sen-id" className={LABEL_CLASS}>
-            Código sensor
-          </label>
+          <div className="mb-1.5 flex items-center justify-between gap-2">
+            <label htmlFor="sen-id" className="text-xs font-semibold text-slate-700">
+              Código sensor
+            </label>
+            {!editingSenId && subModal?.editIndex === undefined && (
+              <span className="text-[11px] font-medium text-[#1B432C]/80">
+                Generado automáticamente
+              </span>
+            )}
+          </div>
           <input
             id="sen-id"
             type="text"
+            readOnly
+            aria-readonly="true"
             value={senIdSensor}
-            onChange={(e) => {
-              setSenIdSensor(e.target.value);
-              setSenErrors((p) => ({ ...p, id_sensor: false }));
-            }}
-            placeholder={SENSOR_ID_PLACEHOLDERS[senTipoVariable]}
-            className={inputClass(senErrors.id_sensor)}
+            className="w-full cursor-default select-all rounded-2xl border-0 bg-[#F4F6F5]/80 px-4 py-2.5 text-sm font-semibold text-slate-600 outline-none tabular-nums"
           />
         </div>
 
@@ -1494,6 +1658,8 @@ export default function CrudManager({ profile, userUid, userEmail }: CrudManager
               id="sen-sistema"
               value={senIdSistema}
               placeholder="Sin asignar (disponible)"
+              searchable
+              searchPlaceholder="Buscar instalación por código o nombre..."
               hasError={senErrors.id_sistema}
               onChange={(val) => {
                 setSenIdSistema(val);
@@ -1611,7 +1777,7 @@ export default function CrudManager({ profile, userUid, userEmail }: CrudManager
           : 'Nuevo Sensor';
 
   return (
-    <section className="space-y-6">
+    <section className="view-stagger space-y-6">
       {/* Cabecera + Botón único de creación (Admin) o Badge RBAC (Lectura) */}
       <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
         <div>
@@ -1856,7 +2022,9 @@ export default function CrudManager({ profile, userUid, userEmail }: CrudManager
                               onClick={() => {
                                 setEditingInstId(inst.id);
                                 setInstIdSistema(inst.id_sistema);
-                                setInstNombre(inst.nombre);
+                                const parsedName = parseInstallationName(inst.nombre);
+                                setInstTipo(parsedName.tipo);
+                                setInstNombre(parsedName.sufijo);
                                 setInstUbicacion(inst.ubicacion_descifrada ?? '');
                                 setInstEstado(inst.estado_conexion);
                                 setInstErrors({});
@@ -1968,17 +2136,38 @@ export default function CrudManager({ profile, userUid, userEmail }: CrudManager
                               cult.fecha_siembra,
                               cult.estado,
                             );
-                            if (!progress) return null;
+                            const countdown = computeHarvestCountdown(
+                              cult.nombre_planta,
+                              cult.fecha_siembra,
+                              cult.estado,
+                            );
                             return (
-                              <span
-                                className={`inline-flex whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-semibold ${
-                                  progress.isNearHarvest
-                                    ? 'bg-[#E2EFE6] text-[#1B432C]'
-                                    : 'bg-[#F4F6F5] text-slate-600'
-                                }`}
-                              >
-                                {progress.label}
-                              </span>
+                              <>
+                                {progress && (
+                                  <span
+                                    className={`inline-flex whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-semibold tabular-nums ${
+                                      progress.isNearHarvest
+                                        ? 'bg-[#E2EFE6] text-[#1B432C]'
+                                        : 'bg-[#F4F6F5] text-slate-600'
+                                    }`}
+                                  >
+                                    {progress.label}
+                                  </span>
+                                )}
+                                {countdown.status !== 'unknown' && (
+                                  <span
+                                    className={`inline-flex whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-semibold tabular-nums ${
+                                      countdown.status === 'in_window'
+                                        ? 'bg-[#E2EFE6] text-[#1B432C]'
+                                        : countdown.status === 'overdue'
+                                          ? 'bg-[#F3E5D8] text-[#5C3419]'
+                                          : 'bg-slate-100 text-slate-600'
+                                    }`}
+                                  >
+                                    {countdown.label}
+                                  </span>
+                                )}
+                              </>
                             );
                           })()}
                         </div>
@@ -2023,6 +2212,21 @@ export default function CrudManager({ profile, userUid, userEmail }: CrudManager
                               <Pencil className="h-3.5 w-3.5" />
                               Editar
                             </button>
+                            {(cult.estado === 'Activo' || cult.estado === 'En cosecha') && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setFailedHarvestTarget(cult);
+                                  setFailedHarvestCause('Falla de bomba / riego');
+                                  setFailedHarvestNote('');
+                                }}
+                                className="inline-flex items-center gap-1 whitespace-nowrap rounded-xl border-0 bg-[#F3E5D8]/70 px-3 py-1.5 text-xs font-medium text-[#5C3419] transition-colors hover:bg-[#F3E5D8]"
+                                aria-label={`Reportar falla en ${cult.id_cultivo}`}
+                              >
+                                <AlertTriangle className="h-3.5 w-3.5" />
+                                Reportar falla
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() =>
@@ -2182,9 +2386,12 @@ export default function CrudManager({ profile, userUid, userEmail }: CrudManager
       )}
 
       {/* ==================== MODAL FLOTANTE BOTÁNICO (CREAR / EDITAR) ==================== */}
-      {isAdmin && isModalMounted && (
-        <div
-          onClick={() => setDrawerOpen(false)}
+      {isAdmin &&
+        isModalMounted &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            onClick={() => setDrawerOpen(false)}
           className={`fixed inset-0 z-50 flex items-center justify-center bg-slate-900/25 p-4 backdrop-blur-[2px] ${
             isModalClosing ? 'animate-backdrop-out pointer-events-none' : 'animate-backdrop-in'
           }`}
@@ -2246,19 +2453,23 @@ export default function CrudManager({ profile, userUid, userEmail }: CrudManager
             {activeTab === 'instalaciones' && (
               <form id="crud-drawer-form" onSubmit={handleInstSubmit} className="space-y-4">
                 <div>
-                  <label htmlFor="inst-id-sistema" className={LABEL_CLASS}>
-                    Código de instalación
-                  </label>
+                  <div className="mb-1.5 flex items-center justify-between gap-2">
+                    <label htmlFor="inst-id-sistema" className="text-xs font-semibold text-slate-700">
+                      Código de instalación
+                    </label>
+                    {!editingInstId && (
+                      <span className="text-[11px] font-medium text-[#1B432C]/80">
+                        Generado automáticamente
+                      </span>
+                    )}
+                  </div>
                   <input
                     id="inst-id-sistema"
                     type="text"
+                    readOnly
+                    aria-readonly="true"
                     value={instIdSistema}
-                    onChange={(e) => {
-                      setInstIdSistema(e.target.value);
-                      setInstErrors((p) => ({ ...p, id_sistema: false }));
-                    }}
-                    placeholder="AQP-001"
-                    className={inputClass(instErrors.id_sistema)}
+                    className="w-full cursor-default select-all rounded-2xl border-0 bg-[#F4F6F5]/80 px-4 py-2.5 text-sm font-semibold text-slate-600 outline-none tabular-nums"
                   />
                 </div>
 
@@ -2266,16 +2477,46 @@ export default function CrudManager({ profile, userUid, userEmail }: CrudManager
                   <label htmlFor="inst-nombre" className={LABEL_CLASS}>
                     Nombre
                   </label>
-                  <input
-                    id="inst-nombre"
-                    type="text"
-                    value={instNombre}
-                    onChange={(e) => {
-                      setInstNombre(e.target.value);
-                      setInstErrors((p) => ({ ...p, nombre: false }));
-                    }}
-                    placeholder="Ej. Invernadero Norte"
-                    className={inputClass(instErrors.nombre)}
+                  <div
+                    className={`flex w-full items-center gap-2 rounded-2xl border-0 px-3 py-1.5 transition-all ${
+                      instErrors.nombre
+                        ? 'bg-[#FDF7F7] ring-2 ring-[#9E2A2B]/30'
+                        : 'bg-[#F4F6F5] focus-within:bg-white focus-within:ring-2 focus-within:ring-[#00753A]/15'
+                    }`}
+                  >
+                    {instTipo && (
+                      <span className="shrink-0 select-none rounded-xl bg-[#E2EFE6] px-2.5 py-1 text-xs font-semibold text-[#1B432C]">
+                        {instTipo}
+                      </span>
+                    )}
+                    <input
+                      id="inst-nombre"
+                      type="text"
+                      value={instNombre}
+                      maxLength={
+                        instTipo
+                          ? Math.max(1, MAX_INSTALLATION_NAME_LEN - instTipo.length - 1)
+                          : MAX_INSTALLATION_NAME_LEN
+                      }
+                      onChange={(e) => {
+                        setInstNombre(e.target.value);
+                        setInstErrors((p) => ({ ...p, nombre: false }));
+                      }}
+                      placeholder={instTipo ? 'Ej. Norte · Sector A' : 'Ej. Invernadero Norte'}
+                      className="min-w-0 flex-1 border-0 bg-transparent py-1 text-sm text-slate-800 placeholder:text-slate-400 outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label htmlFor="inst-tipo" className={LABEL_CLASS}>
+                    Tipo de instalación
+                  </label>
+                  <CustomSelect
+                    id="inst-tipo"
+                    value={instTipo}
+                    onChange={(val) => setInstTipo(val)}
+                    options={INSTALLATION_TYPE_OPTIONS}
                   />
                 </div>
 
@@ -2484,19 +2725,23 @@ export default function CrudManager({ profile, userUid, userEmail }: CrudManager
             {activeTab === 'sensores' && (
               <form id="crud-drawer-form" onSubmit={handleSenSubmit} className="space-y-4">
                 <div>
-                  <label htmlFor="sen-id" className={LABEL_CLASS}>
-                    Código sensor
-                  </label>
+                  <div className="mb-1.5 flex items-center justify-between gap-2">
+                    <label htmlFor="sen-id" className="text-xs font-semibold text-slate-700">
+                      Código sensor
+                    </label>
+                    {!editingSenId && (
+                      <span className="text-[11px] font-medium text-[#1B432C]/80">
+                        Generado automáticamente
+                      </span>
+                    )}
+                  </div>
                   <input
                     id="sen-id"
                     type="text"
+                    readOnly
+                    aria-readonly="true"
                     value={senIdSensor}
-                    onChange={(e) => {
-                      setSenIdSensor(e.target.value);
-                      setSenErrors((p) => ({ ...p, id_sensor: false }));
-                    }}
-                    placeholder={SENSOR_ID_PLACEHOLDERS[senTipoVariable]}
-                    className={inputClass(senErrors.id_sensor)}
+                    className="w-full cursor-default select-all rounded-2xl border-0 bg-[#F4F6F5]/80 px-4 py-2.5 text-sm font-semibold text-slate-600 outline-none tabular-nums"
                   />
                 </div>
 
@@ -2620,21 +2865,29 @@ export default function CrudManager({ profile, userUid, userEmail }: CrudManager
               </button>
             </div>
           </div>
-        </div>
-      )}
+        </div>,
+          document.body,
+        )}
 
       {/* MODAL DE INSPECCIÓN CRIPTOGRÁFICA AES-GCM */}
-      {cryptoInspectInst && (
-        <div
-          onClick={() => setCryptoInspectInst(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-xs"
+      {isCryptoMounted &&
+        activeCryptoInst &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            onClick={() => setCryptoInspectInst(null)}
+          className={`fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-xs ${
+            isCryptoClosing ? 'animate-backdrop-out pointer-events-none' : 'animate-backdrop-in'
+          }`}
           role="dialog"
           aria-modal="true"
           aria-labelledby="aes-modal-title"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl"
+            className={`w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl ${
+              isCryptoClosing ? 'animate-modal-out' : 'animate-modal-in'
+            }`}
           >
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-center gap-2.5">
@@ -2657,7 +2910,7 @@ export default function CrudManager({ profile, userUid, userEmail }: CrudManager
               <div className="rounded-xl bg-slate-50 p-3.5">
                 <p className="text-slate-500">Instalación</p>
                 <p className="mt-0.5 font-mono font-semibold text-slate-900">
-                  {cryptoInspectInst.id_sistema} — {cryptoInspectInst.nombre}
+                  {activeCryptoInst.id_sistema} — {activeCryptoInst.nombre}
                 </p>
               </div>
 
@@ -2666,7 +2919,7 @@ export default function CrudManager({ profile, userUid, userEmail }: CrudManager
                   Ubicación descifrada (en memoria)
                 </p>
                 <p className="rounded-lg border border-emerald-200 bg-emerald-50/70 p-2.5 text-slate-900">
-                  {cryptoInspectInst.ubicacion_descifrada ?? 'No disponible'}
+                  {activeCryptoInst.ubicacion_descifrada ?? 'No disponible'}
                 </p>
               </div>
 
@@ -2678,7 +2931,7 @@ export default function CrudManager({ profile, userUid, userEmail }: CrudManager
                   <button
                     type="button"
                     onClick={() =>
-                      void handleCopyField('ubicacion', cryptoInspectInst.ubicacion_cifrada)
+                      void handleCopyField('ubicacion', activeCryptoInst.ubicacion_cifrada)
                     }
                     className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium text-[#00753A] hover:bg-emerald-50"
                   >
@@ -2696,7 +2949,7 @@ export default function CrudManager({ profile, userUid, userEmail }: CrudManager
                   </button>
                 </div>
                 <p className="break-all rounded-lg border border-slate-200 bg-slate-50 p-2.5 font-mono text-[11px] text-slate-700">
-                  {cryptoInspectInst.ubicacion_cifrada}
+                  {activeCryptoInst.ubicacion_cifrada}
                 </p>
               </div>
 
@@ -2708,7 +2961,7 @@ export default function CrudManager({ profile, userUid, userEmail }: CrudManager
                   <button
                     type="button"
                     onClick={() =>
-                      void handleCopyField('token', cryptoInspectInst.token_dispositivo_cifrado)
+                      void handleCopyField('token', activeCryptoInst.token_dispositivo_cifrado)
                     }
                     className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium text-[#00753A] hover:bg-emerald-50"
                   >
@@ -2726,28 +2979,36 @@ export default function CrudManager({ profile, userUid, userEmail }: CrudManager
                   </button>
                 </div>
                 <p className="break-all rounded-lg border border-slate-200 bg-slate-50 p-2.5 font-mono text-[11px] text-slate-700">
-                  {cryptoInspectInst.token_dispositivo_cifrado}
+                  {activeCryptoInst.token_dispositivo_cifrado}
                 </p>
               </div>
             </div>
           </div>
-        </div>
-      )}
+        </div>,
+          document.body,
+        )}
 
       {/* MODAL DE CONFIRMACIÓN DE ELIMINACIÓN ACCESIBLE */}
-      {deleteTarget && (
-        <div
-          onClick={() => {
-            if (!deleteBusy) setDeleteTarget(null);
-          }}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-xs"
+      {isDeleteMounted &&
+        activeDeleteTarget &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            onClick={() => {
+              if (!deleteBusy) setDeleteTarget(null);
+            }}
+          className={`fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-xs ${
+            isDeleteClosing ? 'animate-backdrop-out pointer-events-none' : 'animate-backdrop-in'
+          }`}
           role="dialog"
           aria-modal="true"
           aria-labelledby="delete-modal-title"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl"
+            className={`w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl ${
+              isDeleteClosing ? 'animate-modal-out' : 'animate-modal-in'
+            }`}
           >
             <div className="flex items-start gap-3">
               <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-red-50 text-red-600">
@@ -2760,9 +3021,9 @@ export default function CrudManager({ profile, userUid, userEmail }: CrudManager
                 <p className="mt-1.5 text-sm text-slate-600">
                   ¿Estás seguro de eliminar{' '}
                   <span className="font-mono font-semibold text-slate-900">
-                    {deleteTarget.code}
+                    {activeDeleteTarget.code}
                   </span>{' '}
-                  ({deleteTarget.label})? Esta acción se registrará en la bitácora inmutable.
+                  ({activeDeleteTarget.label})? Esta acción se registrará en la bitácora inmutable.
                 </p>
               </div>
             </div>
@@ -2786,11 +3047,15 @@ export default function CrudManager({ profile, userUid, userEmail }: CrudManager
               </button>
             </div>
           </div>
-        </div>
-      )}
+        </div>,
+          document.body,
+        )}
 
       {/* ==================== MODAL CONTEXTUAL DE DETALLE DE INSTALACIÓN ==================== */}
-      {isDetailMounted && activeDetailInst && (() => {
+      {isDetailMounted &&
+        activeDetailInst &&
+        typeof document !== 'undefined' &&
+        (() => {
         const detailTargetInst = activeDetailInst;
         const assignedCultivos = cultivos.filter((c) => c.id_sistema === detailTargetInst.id_sistema);
         const freeCultivos = cultivos.filter((c) => !c.id_sistema);
@@ -2804,7 +3069,7 @@ export default function CrudManager({ profile, userUid, userEmail }: CrudManager
           (s) => Boolean(s.id_sistema) && s.id_sistema !== detailTargetInst.id_sistema,
         );
 
-        return (
+        return createPortal(
           <div
             onClick={() => setDetailInstIdSistema(null)}
             className={`fixed inset-0 z-50 flex items-center justify-center bg-slate-900/25 p-4 backdrop-blur-[2px] ${
@@ -3139,7 +3404,8 @@ export default function CrudManager({ profile, userUid, userEmail }: CrudManager
                 </div>
               </div>
             </div>
-          </div>
+          </div>,
+          document.body,
         );
       })()}
 
@@ -3297,7 +3563,9 @@ export default function CrudManager({ profile, userUid, userEmail }: CrudManager
                           activeSubModal.source === 'detail-inst' && detailInst
                             ? `${detailInst.id_sistema} · ${detailInst.nombre}`
                             : `${instIdSistema.trim() || 'Nueva instalación'}${
-                                instNombre.trim() ? ` · ${instNombre.trim()}` : ''
+                                buildInstallationName(instTipo, instNombre)
+                                  ? ` · ${buildInstallationName(instTipo, instNombre)}`
+                                  : ''
                               }`;
                         return activeSubModal.type === 'cultivo'
                           ? renderCultivoFormFields(lockedLabel)
@@ -3336,6 +3604,107 @@ export default function CrudManager({ profile, userUid, userEmail }: CrudManager
             </div>
           </div>
         </div>,
+          document.body,
+        )}
+
+      {/* Modal: Reportar cosecha fallida */}
+      {isFailedHarvestMounted &&
+        activeFailedHarvestTarget &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="failed-harvest-modal-title"
+            className={`fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-xs ${
+              isFailedHarvestClosing
+                ? 'animate-backdrop-out pointer-events-none'
+                : 'animate-backdrop-in'
+            }`}
+            onClick={() => {
+              if (!failedHarvestBusy) setFailedHarvestTarget(null);
+            }}
+          >
+            <form
+              onSubmit={(e) => void handleConfirmFailedHarvest(e)}
+              onClick={(e) => e.stopPropagation()}
+              className={`w-full max-w-md space-y-4 rounded-3xl bg-white p-6 shadow-xl ${
+                isFailedHarvestClosing ? 'animate-modal-out' : 'animate-modal-in'
+              }`}
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h3
+                    id="failed-harvest-modal-title"
+                    className="text-base font-bold text-slate-900"
+                  >
+                    Reportar Cosecha Fallida
+                  </h3>
+                  <p className="mt-1 text-xs text-slate-500 tabular-nums">
+                    {activeFailedHarvestTarget.id_cultivo} · {activeFailedHarvestTarget.nombre_planta}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={failedHarvestBusy}
+                  onClick={() => setFailedHarvestTarget(null)}
+                  aria-label="Cerrar modal"
+                  className="rounded-full p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div>
+                <label htmlFor="failed-harvest-cause" className={LABEL_CLASS}>
+                  Causa agronómica
+                </label>
+                <CustomSelect
+                  id="failed-harvest-cause"
+                  value={failedHarvestCause}
+                  onChange={setFailedHarvestCause}
+                  options={FAILED_HARVEST_CAUSES}
+                />
+              </div>
+
+              <div>
+                <label htmlFor="failed-harvest-note" className={LABEL_CLASS}>
+                  Nota o detalle (opcional)
+                </label>
+                <textarea
+                  id="failed-harvest-note"
+                  rows={3}
+                  maxLength={250}
+                  value={failedHarvestNote}
+                  onChange={(e) => setFailedHarvestNote(e.target.value)}
+                  placeholder="Describe brevemente lo ocurrido..."
+                  className="w-full rounded-2xl border-0 bg-[#F4F6F5] px-4 py-2.5 text-sm text-slate-800 placeholder:text-slate-400 outline-none focus:bg-white focus:ring-2 focus:ring-[#00753A]/15"
+                />
+              </div>
+
+              <div className="rounded-2xl bg-[#F3E5D8]/60 px-3.5 py-2.5 text-xs text-[#5C3419]">
+                El cultivo pasará a estado <strong>Inactivo</strong> y el evento quedará auditado en la bitácora.
+              </div>
+
+              <div className="flex items-center justify-end gap-2.5 pt-1">
+                <button
+                  type="button"
+                  disabled={failedHarvestBusy}
+                  onClick={() => setFailedHarvestTarget(null)}
+                  className="rounded-2xl border-0 bg-[#F4F6F5] px-4 py-2.5 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-200/70 disabled:opacity-50"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={failedHarvestBusy}
+                  className="rounded-2xl bg-[#9E2A2B] px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#822021] disabled:opacity-50"
+                >
+                  {failedHarvestBusy ? 'Guardando...' : 'Confirmar pérdida'}
+                </button>
+              </div>
+            </form>
+          </div>,
           document.body,
         )}
     </section>

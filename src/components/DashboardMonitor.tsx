@@ -20,9 +20,10 @@ import {
   AreaChart,
   Bar,
   BarChart,
-  Brush,
   CartesianGrid,
+  Cell,
   ComposedChart,
+  LabelList,
   Legend,
   Line,
   ReferenceArea,
@@ -60,6 +61,7 @@ import {
   calculateVpd,
   computeSystemComplianceRows,
   computeWaterFlowCorrelation,
+  computeWaterFlowPearsonR,
   getPeriodBounds,
   validateCustomDateRange,
   type AnalyticsPeriod,
@@ -73,6 +75,8 @@ import {
   measureServerClockOffsetMs,
 } from '../utils/connectionStatus';
 import { groupActiveAlerts } from '../utils/alertGrouping';
+import { computeHarvestCountdown } from '../data/cropCatalog';
+import { useAnimatedModal } from '../hooks/useAnimatedModal';
 import { formatVariableLabel } from '../utils/formatters';
 import AlertGroup from './AlertGroup';
 import CustomSelect from './CustomSelect';
@@ -81,6 +85,7 @@ interface DashboardMonitorProps {
   profile: UserProfile | null;
   userUid: string;
   userEmail: string;
+  onNavigateToCrud?: (tab: 'instalaciones' | 'cultivos' | 'sensores') => void;
 }
 
 type ChartTimePreset =
@@ -505,6 +510,7 @@ export default function DashboardMonitor({
   profile,
   userUid,
   userEmail,
+  onNavigateToCrud,
 }: DashboardMonitorProps) {
   const actor: CrudActor = {
     uid: userUid,
@@ -555,11 +561,6 @@ export default function DashboardMonitor({
   const [chartSensorId, setChartSensorId] = useState<string>('');
   const [hiddenChartSensorIds, setHiddenChartSensorIds] = useState<string[]>([]);
   const [hoveredChartSensorId, setHoveredChartSensorId] = useState<string | null>(null);
-  const [brushRange, setBrushRange] = useState<{
-    seriesKey: string;
-    startIndex: number;
-    endIndex: number;
-  } | null>(null);
   const [chartTimePreset, setChartTimePreset] = useState<ChartTimePreset>('global');
   const [chartCustomMode, setChartCustomMode] = useState<'hours' | 'days' | 'dates'>('days');
   const [chartCustomHours, setChartCustomHours] = useState<string>('6');
@@ -581,6 +582,14 @@ export default function DashboardMonitor({
     error: string | null;
     busy: boolean;
   } | null>(null);
+  const [cachedResolveModal, setCachedResolveModal] = useState<typeof resolveModalState>(null);
+  const activeResolveModal = resolveModalState ?? cachedResolveModal;
+  const { shouldRender: isResolveModalMounted, isClosing: isResolveModalClosing } =
+    useAnimatedModal(Boolean(resolveModalState));
+
+  useEffect(() => {
+    if (resolveModalState) setCachedResolveModal(resolveModalState);
+  }, [resolveModalState]);
 
   // Refs para navegación rápida desde las tarjetas KPI
   const telemetryRef = useRef<HTMLDivElement | null>(null);
@@ -603,8 +612,8 @@ export default function DashboardMonitor({
     );
     const unsubCult = subscribeCultivos(setCultivos, setStreamError, profile);
     const unsubSen = subscribeSensores(setSensores, setStreamError, profile);
-    const unsubMed = subscribeMediciones(null, setMediciones, setStreamError, profile);
-    const unsubAle = subscribeAlertas(null, setAlertas, setStreamError, profile);
+    const unsubMed = subscribeMediciones(500, setMediciones, setStreamError, profile);
+    const unsubAle = subscribeAlertas(200, setAlertas, setStreamError, profile);
 
     return () => {
       unsubInst();
@@ -818,6 +827,11 @@ export default function DashboardMonitor({
   const correlationSeries = useMemo(
     () => (isManagementAnalytics ? computeWaterFlowCorrelation(analyticsMediciones) : []),
     [isManagementAnalytics, analyticsMediciones],
+  );
+
+  const correlationPearson = useMemo(
+    () => computeWaterFlowPearsonR(correlationSeries),
+    [correlationSeries],
   );
 
   // Alertas activas visibles según la Instalación seleccionada en el header (desacoplado del gráfico)
@@ -1106,7 +1120,7 @@ export default function DashboardMonitor({
   ]);
 
   // Serie temporal ordenada con cortes por inactividad adaptativos (mediana * 2.5, mín. 5 min) en serie única o pivoteo por timestampMs en modo ALL
-  const { chartData, chartStats, realChartPointsCount, chartSpanMs } = useMemo(() => {
+  const { chartData, chartStats, chartSpanMs } = useMemo(() => {
     const instNameMap = new Map(instalaciones.map((i) => [i.id_sistema, i.nombre]));
     const sorted = [...chartMediciones]
       .map((m) => ({ m, tsMs: Date.parse(m.timestamp) }))
@@ -1657,7 +1671,7 @@ export default function DashboardMonitor({
   }
 
   return (
-    <section className="space-y-6">
+    <section className="view-stagger space-y-6">
       {/* Encabezado de vista + Contexto Macro (Instalación y Período global) */}
       <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-end">
         <div>
@@ -1792,10 +1806,15 @@ export default function DashboardMonitor({
           {/* KPI 1: Instalaciones Activas */}
           <button
             type="button"
-            onClick={() => telemetryRef.current?.scrollIntoView({ behavior: 'smooth' })}
-            className="w-full cursor-pointer rounded-3xl bg-[#DCE7E1] p-5 text-left text-[#1D3B2C] transition-transform duration-200 ease-out hover:-translate-y-1 active:translate-y-0"
+            disabled={!onNavigateToCrud}
+            onClick={() => onNavigateToCrud?.('instalaciones')}
+            className={`flex h-full w-full flex-col justify-between rounded-3xl bg-[#DCE7E1] p-5 text-left text-[#1D3B2C] outline-none transition-transform duration-200 ease-out focus-visible:ring-2 focus-visible:ring-[#00753A]/30 ${
+              onNavigateToCrud
+                ? 'cursor-pointer hover:-translate-y-1 active:translate-y-0'
+                : 'cursor-default'
+            }`}
           >
-            <div className="mb-6 flex items-center justify-between">
+            <div className="flex w-full items-center justify-between">
               <span className="rounded-full bg-[#C4D6CC] px-3 py-1 text-xs font-semibold tracking-tight text-[#1D3B2C]">
                 En línea
               </span>
@@ -1803,22 +1822,30 @@ export default function DashboardMonitor({
                 <Building2 className="h-4 w-4" strokeWidth={2} />
               </span>
             </div>
-            <p className="text-base font-semibold tracking-tight">Instalaciones Activas</p>
-            <p className="mt-1 text-3xl font-bold tracking-tight tabular-nums">
-              {resumen.enLinea}{' '}
-              <span className="text-base font-semibold text-[#1D3B2C]/75">
-                / {resumen.totalInstalaciones}
-              </span>
-            </p>
+            <div className="mt-6 w-full">
+              <p className="text-base font-semibold tracking-tight">Instalaciones Activas</p>
+              <p className="mt-1 text-3xl font-bold tracking-tight tabular-nums">
+                {resumen.enLinea}{' '}
+                <span className="text-base font-semibold text-[#1D3B2C]/75">
+                  / {resumen.totalInstalaciones}
+                </span>
+              </p>
+              <p className="mt-1 min-h-[1.25rem] text-xs font-medium text-[#1D3B2C]/75 tabular-nums" aria-hidden="true" />
+            </div>
           </button>
 
           {/* KPI 2: Cultivos Activos */}
           <button
             type="button"
-            onClick={() => measurementsRef.current?.scrollIntoView({ behavior: 'smooth' })}
-            className="w-full cursor-pointer rounded-3xl bg-[#E2EFE6] p-5 text-left text-[#1B432C] transition-transform duration-200 ease-out hover:-translate-y-1 active:translate-y-0"
+            disabled={!onNavigateToCrud}
+            onClick={() => onNavigateToCrud?.('cultivos')}
+            className={`flex h-full w-full flex-col justify-between rounded-3xl bg-[#E2EFE6] p-5 text-left text-[#1B432C] outline-none transition-transform duration-200 ease-out focus-visible:ring-2 focus-visible:ring-[#00753A]/30 ${
+              onNavigateToCrud
+                ? 'cursor-pointer hover:-translate-y-1 active:translate-y-0'
+                : 'cursor-default'
+            }`}
           >
-            <div className="mb-6 flex items-center justify-between">
+            <div className="flex w-full items-center justify-between">
               <span className="rounded-full bg-[#C9E0D1] px-3 py-1 text-xs font-semibold tracking-tight text-[#1B432C]">
                 En producción
               </span>
@@ -1826,22 +1853,60 @@ export default function DashboardMonitor({
                 <Sprout className="h-4 w-4" strokeWidth={2} />
               </span>
             </div>
-            <p className="text-base font-semibold tracking-tight">Cultivos Activos</p>
-            <p className="mt-1 text-3xl font-bold tracking-tight tabular-nums">
-              {resumen.cultivosActivos}{' '}
-              <span className="text-sm font-medium text-[#1B432C]/75">
-                {resumen.cultivosActivos === 1 ? 'cultivo' : 'cultivos'}
-              </span>
-            </p>
+            <div className="mt-6 w-full">
+              <p className="text-base font-semibold tracking-tight">Cultivos Activos</p>
+              <p className="mt-1 text-3xl font-bold tracking-tight tabular-nums">
+                {resumen.cultivosActivos}{' '}
+                <span className="text-sm font-medium text-[#1B432C]/75">
+                  {resumen.cultivosActivos === 1 ? 'cultivo' : 'cultivos'}
+                </span>
+              </p>
+              <p className="mt-1 min-h-[1.25rem] truncate text-xs font-medium text-[#1B432C]/80 tabular-nums">
+                {(() => {
+                  const nowMs = clockTickMs + serverOffsetMs;
+                  const candidates = cultivos
+                    .filter((c) => {
+                      if (c.estado === 'Inactivo') return false;
+                      if (filterSistema !== 'Todas' && c.id_sistema !== filterSistema) return false;
+                      return true;
+                    })
+                    .map((c) => ({
+                      cultivo: c,
+                      countdown: computeHarvestCountdown(
+                        c.nombre_planta,
+                        c.fecha_siembra,
+                        c.estado,
+                        nowMs,
+                      ),
+                    }))
+                    .filter((item) => item.countdown.daysRemaining !== null)
+                    .sort(
+                      (a, b) =>
+                        (a.countdown.daysRemaining ?? Number.POSITIVE_INFINITY) -
+                        (b.countdown.daysRemaining ?? Number.POSITIVE_INFINITY),
+                    );
+
+                  const nearest = candidates[0];
+                  return nearest
+                    ? `Próxima: ${nearest.cultivo.nombre_planta} · ${nearest.countdown.compactLabel}`
+                    : '';
+                })()}
+              </p>
+            </div>
           </button>
 
           {/* KPI 3: Sensores Monitoreados */}
           <button
             type="button"
-            onClick={() => telemetryRef.current?.scrollIntoView({ behavior: 'smooth' })}
-            className="w-full cursor-pointer rounded-3xl bg-[#E7ECE0] p-5 text-left text-[#2F3E22] transition-transform duration-200 ease-out hover:-translate-y-1 active:translate-y-0"
+            disabled={!onNavigateToCrud}
+            onClick={() => onNavigateToCrud?.('sensores')}
+            className={`flex h-full w-full flex-col justify-between rounded-3xl bg-[#E7ECE0] p-5 text-left text-[#2F3E22] outline-none transition-transform duration-200 ease-out focus-visible:ring-2 focus-visible:ring-[#00753A]/30 ${
+              onNavigateToCrud
+                ? 'cursor-pointer hover:-translate-y-1 active:translate-y-0'
+                : 'cursor-default'
+            }`}
           >
-            <div className="mb-6 flex items-center justify-between">
+            <div className="flex w-full items-center justify-between">
               <span className="rounded-full bg-[#D3DBC7] px-3 py-1 text-xs font-semibold tracking-tight text-[#2F3E22]">
                 Operativos
               </span>
@@ -1849,20 +1914,23 @@ export default function DashboardMonitor({
                 <Cpu className="h-4 w-4" strokeWidth={2} />
               </span>
             </div>
-            <p className="text-base font-semibold tracking-tight">Sensores Monitoreados</p>
-            <p className="mt-1 text-3xl font-bold tracking-tight tabular-nums">
-              {resumen.sensoresActivos}{' '}
-              <span className="text-sm font-medium text-[#2F3E22]/75">
-                {resumen.sensoresActivos === 1 ? 'sensor' : 'sensores'}
-              </span>
-            </p>
+            <div className="mt-6 w-full">
+              <p className="text-base font-semibold tracking-tight">Sensores Monitoreados</p>
+              <p className="mt-1 text-3xl font-bold tracking-tight tabular-nums">
+                {resumen.sensoresActivos}{' '}
+                <span className="text-sm font-medium text-[#2F3E22]/75">
+                  {resumen.sensoresActivos === 1 ? 'sensor' : 'sensores'}
+                </span>
+              </p>
+              <p className="mt-1 min-h-[1.25rem] text-xs font-medium text-[#2F3E22]/75 tabular-nums" aria-hidden="true" />
+            </div>
           </button>
 
           {/* KPI 4: Alertas Activas */}
           <button
             type="button"
             onClick={() => alertsRef.current?.scrollIntoView({ behavior: 'smooth' })}
-            className={`w-full cursor-pointer rounded-3xl p-5 text-left transition-transform duration-200 ease-out hover:-translate-y-1 active:translate-y-0 ${
+            className={`w-full cursor-pointer rounded-3xl p-5 text-left outline-none transition-transform duration-200 ease-out hover:-translate-y-1 focus-visible:ring-2 focus-visible:ring-[#00753A]/30 active:translate-y-0 ${
               resumen.alertasActivas.length > 0
                 ? 'bg-[#F3E5D8] text-[#5C3419]'
                 : 'bg-[#DFF0EA] text-[#164234]'
@@ -1928,7 +1996,33 @@ export default function DashboardMonitor({
                     : 'bg-slate-200/80 text-slate-600';
 
             return (
-              <div className={`w-full rounded-3xl p-5 text-left ${cardTone}`}>
+              <button
+                type="button"
+                title="Ver tendencia de temperatura y humedad en telemetría"
+                aria-label="Ver tendencia de temperatura y humedad en telemetría"
+                onClick={() => {
+                  const hasTempSensor = filteredSensores.some(
+                    (s) => s.tipo_variable === 'temperatura',
+                  );
+                  const hasHumSensor = filteredSensores.some(
+                    (s) => s.tipo_variable === 'humedad',
+                  );
+                  const targetVar: TipoVariable = hasTempSensor
+                    ? 'temperatura'
+                    : hasHumSensor
+                      ? 'humedad'
+                      : 'temperatura';
+                  setChartVariableTab(targetVar);
+                  setHiddenChartSensorIds([]);
+                  setHoveredChartSensorId(null);
+                  setChartSensorId('');
+                  telemetryRef.current?.scrollIntoView({
+                    behavior: 'smooth',
+                    block: 'start',
+                  });
+                }}
+                className={`w-full cursor-pointer rounded-3xl p-5 text-left outline-none transition-transform duration-200 ease-out hover:-translate-y-1 focus-visible:ring-2 focus-visible:ring-[#00753A]/30 active:translate-y-0 ${cardTone}`}
+              >
                 <div className="mb-6 flex items-center justify-between gap-2">
                   <span
                     className={`rounded-full px-3 py-1 text-xs font-semibold tracking-tight ${badgeTone}`}
@@ -1960,13 +2054,150 @@ export default function DashboardMonitor({
                     </p>
                   </>
                 )}
-              </div>
+              </button>
             );
           })()}
         </div>
       )}
 
-      {/* 2. GRÁFICO DE LÍNEAS EN RECHARTS CON IDENTIDAD AQUAPLANTS (CONTROLES 100% LOCALES) */}
+      {/* 2. PANEL DE ALERTAS ACTIVAS CON ACCIÓN DIRECTA Y ROL RBAC (ARRIBA DEL GRÁFICO) */}
+      {filteredActiveAlerts.length === 0 ? (
+        <section
+          ref={alertsRef}
+          className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-[#E2EFE6]/75 px-4 py-2.5 text-xs font-semibold text-[#1B432C]"
+        >
+          <span className="inline-flex items-center gap-2">
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-[#00753A]" strokeWidth={2} />
+            Todos los sistemas en rango · 0 alertas activas
+          </span>
+        </section>
+      ) : (
+        <section
+          ref={alertsRef}
+          className="rounded-3xl bg-[#FDF7F7] p-6 shadow-[0_2px_12px_rgba(185,28,28,0.03)]"
+        >
+          <div className="mb-4 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="h-4 w-4 text-[#B9382C]" strokeWidth={1.75} />
+              <h3 className="text-base font-semibold text-slate-900">
+                Alertas Activas ({filteredActiveAlerts.length})
+              </h3>
+            </div>
+
+            <div className="flex items-center gap-2">
+              {batchResolvableAlerts.length > 1 && canResolveAlerts && (
+                <div ref={resolveAllRef} className="relative inline-block">
+                  {confirmResolveAll && (
+                    <div
+                      role="dialog"
+                      aria-label="Confirmar resolución masiva de alertas"
+                      className="auth-stagger-rise absolute right-0 bottom-full z-30 mb-2.5 w-64 origin-bottom-right rounded-2xl bg-white p-3.5 shadow-xl transition-all duration-200 ease-out"
+                    >
+                      <p className="mb-2.5 text-xs leading-snug font-semibold text-slate-800">
+                        ¿Resolver las {batchResolvableAlerts.length} alertas del alcance seleccionado?
+                      </p>
+                      <div className="flex items-center justify-end gap-2">
+                        <button
+                          type="button"
+                          disabled={isResolvingAll}
+                          onClick={() => setConfirmResolveAll(false)}
+                          className="rounded-xl px-3 py-1.5 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-100 disabled:opacity-50"
+                        >
+                          Cancelar
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isResolvingAll}
+                          onClick={openResolveBatchModal}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-[#00753A] px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#00612F] disabled:opacity-60"
+                        >
+                          Continuar
+                        </button>
+                      </div>
+                      <span
+                        aria-hidden="true"
+                        className="absolute -bottom-1.5 right-6 h-3 w-3 rotate-45 bg-white"
+                      />
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    disabled={isResolvingAll}
+                    aria-expanded={confirmResolveAll}
+                    onClick={() => setConfirmResolveAll((prev) => !prev)}
+                    className={`rounded-full px-3 py-1.5 text-xs font-semibold transition-colors disabled:opacity-50 ${
+                      confirmResolveAll
+                        ? 'bg-[#F5DCDC] text-[#8A1F1F]'
+                        : 'text-[#9E2A2B] hover:bg-[#F9EAEA]'
+                    }`}
+                  >
+                    Resolver lote ({batchResolvableAlerts.length})
+                  </button>
+                </div>
+              )}
+              {!canResolveAlerts && (
+                <span className="rounded-full bg-[#F9EAEA] px-2.5 py-1 text-xs font-medium text-[#9E2A2B]">
+                  Solo lectura ({profile?.rol ?? 'Supervisor'})
+                </span>
+              )}
+            </div>
+          </div>
+
+          {/* Vista móvil y tablet (< 1280px, incluye 1024px con sidebar): tarjetas apiladas */}
+          <div className="space-y-3 xl:hidden">
+            {groupedActiveAlerts.map((group) => (
+              <AlertGroup
+                key={group.key}
+                group={group}
+                instalacion={instalacionesById.get(group.id_sistema)}
+                cultivo={activeCultivoBySystem.get(group.id_sistema)}
+                sensor={sensorsById.get(group.id_sensor)}
+                variant="card"
+                formatTimestamp={formatAlertTimestamp}
+                canResolve={canResolveAlerts}
+                onResolveSingle={openResolveSingleModal}
+                onResolveGroup={openResolveGroupModal}
+                onViewTrend={handleViewAlertTrend}
+              />
+            ))}
+          </div>
+
+          {/* Vista desktop (>= 1280px): tabla compacta de 5 columnas */}
+          <div className="hidden overflow-x-auto xl:block">
+            <table className="w-full table-auto border-collapse text-left text-sm">
+              <thead>
+                <tr className="border-b border-[#F5E2E2] text-xs font-semibold tracking-wider text-[#8C3B36]/80 uppercase">
+                  <th className="px-3 py-2.5">Cultivo / Instalación</th>
+                  <th className="px-3 py-2.5">Lectura / Sensor</th>
+                  <th className="px-3 py-2.5">Diagnóstico</th>
+                  <th className="px-3 py-2.5">Fecha / Hora</th>
+                  <th className="px-3 py-2.5 text-right">Acción</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#F5E2E2]">
+                {groupedActiveAlerts.map((group) => (
+                  <AlertGroup
+                    key={group.key}
+                    group={group}
+                    instalacion={instalacionesById.get(group.id_sistema)}
+                    cultivo={activeCultivoBySystem.get(group.id_sistema)}
+                    sensor={sensorsById.get(group.id_sensor)}
+                    variant="table"
+                    formatTimestamp={formatAlertTimestamp}
+                    canResolve={canResolveAlerts}
+                    onResolveSingle={openResolveSingleModal}
+                    onResolveGroup={openResolveGroupModal}
+                    onViewTrend={handleViewAlertTrend}
+                  />
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {/* 3. GRÁFICO DE LÍNEAS EN RECHARTS CON IDENTIDAD AQUAPLANTS (CONTROLES 100% LOCALES) */}
       <section
         ref={telemetryRef}
         className="rounded-3xl bg-white p-5 shadow-[0_2px_12px_rgba(15,23,42,0.03)]"
@@ -2304,31 +2535,8 @@ export default function DashboardMonitor({
             </p>
           </div>
         ) : (
-          (() => {
-            const showBrush = realChartPointsCount > 20 && chartData.length > 1;
-            const brushSeriesKey = `${effectiveChartVariable}-${activeChartSensorId ?? 'all'}-${chartTimePreset}-${chartData.length}`;
-            const maxBrushIndex = Math.max(chartData.length - 1, 1);
-            const activeBrushStart =
-              brushRange?.seriesKey === brushSeriesKey
-                ? Math.max(0, Math.min(brushRange.startIndex, maxBrushIndex))
-                : 0;
-            const activeBrushEnd =
-              brushRange?.seriesKey === brushSeriesKey
-                ? Math.max(activeBrushStart, Math.min(brushRange.endIndex, maxBrushIndex))
-                : maxBrushIndex;
-            const startRatio = activeBrushStart / maxBrushIndex;
-            const endRatio = activeBrushEnd / maxBrushIndex;
-            const isNarrowBrush = endRatio - startRatio < 0.15;
-            const startBrushLabel = showBrush
-              ? formatChartAxisTick(chartData[activeBrushStart].timestampMs)
-              : '';
-            const endBrushLabel = showBrush
-              ? formatChartAxisTick(chartData[activeBrushEnd].timestampMs)
-              : '';
-
-            return (
-              <div className={`relative ${realChartPointsCount > 20 ? 'h-80 w-full' : 'h-72 w-full'}`}>
-                <ResponsiveContainer width="100%" height="100%">
+          <div className="relative h-72 w-full">
+            <ResponsiveContainer width="100%" height="100%">
                   <AreaChart
                     key={`${effectiveChartVariable}-${activeChartSensorId ?? 'all'}`}
                     data={chartData}
@@ -2557,235 +2765,10 @@ export default function DashboardMonitor({
                     activeDot={{ r: 5, fill: '#00753A', stroke: '#FFFFFF', strokeWidth: 2 }}
                   />
                 )}
-                {showBrush && (
-                  <Brush
-                    dataKey="timestampMs"
-                    height={24}
-                    stroke="#00753A"
-                    fill="#F4F6F5"
-                    tickFormatter={() => ''}
-                    onChange={(range) => {
-                      if (
-                        typeof range?.startIndex === 'number' &&
-                        typeof range?.endIndex === 'number'
-                      ) {
-                        setBrushRange({
-                          seriesKey: brushSeriesKey,
-                          startIndex: range.startIndex,
-                          endIndex: range.endIndex,
-                        });
-                      }
-                    }}
-                  />
-                )}
               </AreaChart>
             </ResponsiveContainer>
-            {showBrush && (
-              <div
-                aria-hidden="true"
-                className="pointer-events-none absolute right-[20px] bottom-[4px] left-[60px] h-[24px]"
-              >
-                {isNarrowBrush ? (
-                  <span
-                    className={`pointer-events-none absolute top-1/2 -translate-y-1/2 whitespace-nowrap rounded bg-white/90 px-1.5 py-0.5 text-[11px] font-medium text-[#00753A] tabular-nums shadow-2xs ${
-                      (startRatio + endRatio) / 2 >= 0.85
-                        ? '-translate-x-full'
-                        : (startRatio + endRatio) / 2 <= 0.15
-                          ? ''
-                          : '-translate-x-1/2'
-                    }`}
-                    style={{
-                      left:
-                        (startRatio + endRatio) / 2 >= 0.85
-                          ? `calc(${endRatio * 100}% - 8px)`
-                          : (startRatio + endRatio) / 2 <= 0.15
-                            ? `calc(${startRatio * 100}% + 8px)`
-                            : `${((startRatio + endRatio) / 2) * 100}%`,
-                    }}
-                  >
-                    {startBrushLabel} – {endBrushLabel}
-                  </span>
-                ) : (
-                  <>
-                    <span
-                      className={`pointer-events-none absolute top-1/2 -translate-y-1/2 whitespace-nowrap rounded bg-white/85 px-1 text-[11px] font-medium text-[#00753A] tabular-nums ${
-                        startRatio <= 0.15 ? '' : '-translate-x-full'
-                      }`}
-                      style={{
-                        left:
-                          startRatio <= 0.15
-                            ? `calc(${startRatio * 100}% + 8px)`
-                            : `calc(${startRatio * 100}% - 8px)`,
-                      }}
-                    >
-                      {startBrushLabel}
-                    </span>
-                    <span
-                      className={`pointer-events-none absolute top-1/2 -translate-y-1/2 whitespace-nowrap rounded bg-white/85 px-1 text-[11px] font-medium text-[#00753A] tabular-nums ${
-                        endRatio >= 0.85 ? '-translate-x-full' : ''
-                      }`}
-                      style={{
-                        left:
-                          endRatio >= 0.85
-                            ? `calc(${endRatio * 100}% - 8px)`
-                            : `calc(${endRatio * 100}% + 8px)`,
-                      }}
-                    >
-                      {endBrushLabel}
-                    </span>
-                  </>
-                )}
-              </div>
-            )}
           </div>
-            );
-          })()
         )}
-      </section>
-
-      {/* 4. PANEL DE ALERTAS ACTIVAS CON ACCIÓN DIRECTA Y ROL RBAC */}
-      <section
-        ref={alertsRef}
-        className="rounded-3xl bg-[#FDF7F7] p-6 shadow-[0_2px_12px_rgba(185,28,28,0.03)]"
-      >
-        <div className="mb-4 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <AlertTriangle className="h-4 w-4 text-[#B9382C]" strokeWidth={1.75} />
-            <h3 className="text-base font-semibold text-slate-900">
-              Alertas Activas ({filteredActiveAlerts.length})
-            </h3>
-          </div>
-
-          <div className="flex items-center gap-2">
-            {batchResolvableAlerts.length > 1 && canResolveAlerts && (
-              <div ref={resolveAllRef} className="relative inline-block">
-                {confirmResolveAll && (
-                  <div
-                    role="dialog"
-                    aria-label="Confirmar resolución masiva de alertas"
-                    className="auth-stagger-rise absolute right-0 bottom-full z-30 mb-2.5 w-64 origin-bottom-right rounded-2xl bg-white p-3.5 shadow-xl transition-all duration-200 ease-out"
-                  >
-                    <p className="mb-2.5 text-xs leading-snug font-semibold text-slate-800">
-                      ¿Resolver las {batchResolvableAlerts.length} alertas del alcance seleccionado?
-                    </p>
-                    <div className="flex items-center justify-end gap-2">
-                      <button
-                        type="button"
-                        disabled={isResolvingAll}
-                        onClick={() => setConfirmResolveAll(false)}
-                        className="rounded-xl px-3 py-1.5 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-100 disabled:opacity-50"
-                      >
-                        Cancelar
-                      </button>
-                      <button
-                        type="button"
-                        disabled={isResolvingAll}
-                        onClick={openResolveBatchModal}
-                        className="inline-flex items-center gap-1.5 rounded-xl bg-[#00753A] px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#00612F] disabled:opacity-60"
-                      >
-                        Continuar
-                      </button>
-                    </div>
-                    <span
-                      aria-hidden="true"
-                      className="absolute -bottom-1.5 right-6 h-3 w-3 rotate-45 bg-white"
-                    />
-                  </div>
-                )}
-
-                <button
-                  type="button"
-                  disabled={isResolvingAll}
-                  aria-expanded={confirmResolveAll}
-                  onClick={() => setConfirmResolveAll((prev) => !prev)}
-                  className={`rounded-full px-3 py-1.5 text-xs font-semibold transition-colors disabled:opacity-50 ${
-                    confirmResolveAll
-                      ? 'bg-[#F5DCDC] text-[#8A1F1F]'
-                      : 'text-[#9E2A2B] hover:bg-[#F9EAEA]'
-                  }`}
-                >
-                  Resolver lote ({batchResolvableAlerts.length})
-                </button>
-              </div>
-            )}
-            {!canResolveAlerts && (
-              <span className="rounded-full bg-[#F9EAEA] px-2.5 py-1 text-xs font-medium text-[#9E2A2B]">
-                Solo lectura ({profile?.rol ?? 'Supervisor'})
-              </span>
-            )}
-          </div>
-        </div>
-
-        {/* Vista móvil y tablet (< 1280px, incluye 1024px con sidebar): tarjetas apiladas */}
-        <div className="space-y-3 xl:hidden">
-          {groupedActiveAlerts.length === 0 ? (
-            <div className="rounded-2xl bg-white/80 px-4 py-8 text-center text-sm text-slate-600">
-              <span className="inline-flex items-center gap-1.5 font-medium text-[#00753A]">
-                <CheckCircle2 className="h-4 w-4" />
-                No hay alertas activas pendientes de atención.
-              </span>
-            </div>
-          ) : (
-            groupedActiveAlerts.map((group) => (
-              <AlertGroup
-                key={group.key}
-                group={group}
-                instalacion={instalacionesById.get(group.id_sistema)}
-                cultivo={activeCultivoBySystem.get(group.id_sistema)}
-                sensor={sensorsById.get(group.id_sensor)}
-                variant="card"
-                formatTimestamp={formatAlertTimestamp}
-                canResolve={canResolveAlerts}
-                onResolveSingle={openResolveSingleModal}
-                onResolveGroup={openResolveGroupModal}
-                onViewTrend={handleViewAlertTrend}
-              />
-            ))
-          )}
-        </div>
-
-        {/* Vista desktop (>= 1280px): tabla compacta de 5 columnas */}
-        <div className="hidden overflow-x-auto xl:block">
-          <table className="w-full table-auto border-collapse text-left text-sm">
-            <thead>
-              <tr className="border-b border-[#F5E2E2] text-xs font-semibold tracking-wider text-[#8C3B36]/80 uppercase">
-                <th className="px-3 py-2.5">Cultivo / Instalación</th>
-                <th className="px-3 py-2.5">Lectura / Sensor</th>
-                <th className="px-3 py-2.5">Diagnóstico</th>
-                <th className="px-3 py-2.5">Fecha / Hora</th>
-                <th className="px-3 py-2.5 text-right">Acción</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#F5E2E2]">
-              {groupedActiveAlerts.length === 0 ? (
-                <tr>
-                  <td colSpan={5} className="px-3 py-8 text-center text-sm text-slate-600">
-                    <span className="inline-flex items-center gap-1.5 font-medium text-[#00753A]">
-                      <CheckCircle2 className="h-4 w-4" />
-                      No hay alertas activas pendientes de atención.
-                    </span>
-                  </td>
-                </tr>
-              ) : (
-                groupedActiveAlerts.map((group) => (
-                  <AlertGroup
-                    key={group.key}
-                    group={group}
-                    instalacion={instalacionesById.get(group.id_sistema)}
-                    cultivo={activeCultivoBySystem.get(group.id_sistema)}
-                    sensor={sensorsById.get(group.id_sensor)}
-                    variant="table"
-                    formatTimestamp={formatAlertTimestamp}
-                    canResolve={canResolveAlerts}
-                    onResolveSingle={openResolveSingleModal}
-                    onResolveGroup={openResolveGroupModal}
-                    onViewTrend={handleViewAlertTrend}
-                  />
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
       </section>
 
       {/* 5. TABLA DE HISTÓRICO DE MEDICIONES */}
@@ -3049,22 +3032,90 @@ export default function DashboardMonitor({
                 Cumplimiento de Rango Objetivo por Instalación (%)
               </h4>
               <p className="mb-3 text-xs text-slate-500">
-                Normalizado según umbrales de sensores · Incluye tamaño muestral (n)
+                Meta SLA: 90% · Verde ≥ 90% · Ámbar 75–89.9% · Rojo &lt; 75% (opacidad reducida si n &lt; 15)
               </p>
               <div className="h-[240px] w-full">
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart
+                    margin={{ top: 22, right: 12, left: 0, bottom: 0 }}
                     data={complianceRows.map((row) => ({
                       label: `${row.id_sistema} (n=${row.n})`,
+                      id_sistema: row.id_sistema,
+                      n: row.n,
                       cumplimiento: row.compliancePct ?? 0,
                       hasData: row.compliancePct !== null,
+                      isLowSample: row.n < 15,
                     }))}
                   >
                     <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
                     <XAxis dataKey="label" tick={{ fontSize: 11, fill: '#475569' }} />
-                    <YAxis domain={[0, 100]} unit="%" tick={{ fontSize: 11, fill: '#475569' }} />
-                    <Tooltip />
-                    <Bar dataKey="cumplimiento" name="% En rango" fill="#00753A" radius={[8, 8, 0, 0]} />
+                    <YAxis domain={[0, 100]} unit="%" width={48} tick={{ fontSize: 11, fill: '#475569' }} />
+                    <ReferenceLine
+                      y={90}
+                      stroke="#1B432C"
+                      strokeDasharray="4 4"
+                      label={{
+                        value: 'Meta 90%',
+                        position: 'insideTopRight',
+                        fill: '#1B432C',
+                        fontSize: 10,
+                        fontWeight: 600,
+                      }}
+                    />
+                    <Tooltip
+                      content={({ active, payload }) => {
+                        if (!active || !payload || payload.length === 0) return null;
+                        const item = payload[0].payload as {
+                          id_sistema: string;
+                          n: number;
+                          cumplimiento: number;
+                          hasData: boolean;
+                          isLowSample: boolean;
+                        };
+                        return (
+                          <div className="rounded-xl bg-white px-3 py-2 text-xs shadow-lg">
+                            <p className="font-semibold text-slate-900">{item.id_sistema}</p>
+                            <p className="mt-0.5 text-slate-700 tabular-nums">
+                              % En rango:{' '}
+                              <span className="font-bold">
+                                {item.hasData ? `${item.cumplimiento}%` : 'Sin rango definido'}
+                              </span>{' '}
+                              (n = {item.n})
+                            </p>
+                            {item.isLowSample && (
+                              <p className="mt-0.5 font-semibold text-[#5C3419]">
+                                Muestra baja (n &lt; 15)
+                              </p>
+                            )}
+                          </div>
+                        );
+                      }}
+                    />
+                    <Bar dataKey="cumplimiento" name="% En rango" radius={[8, 8, 0, 0]}>
+                      <LabelList
+                        dataKey="cumplimiento"
+                        position="top"
+                        formatter={(val: unknown) => `${val}%`}
+                        style={{
+                          fontSize: 11,
+                          fontWeight: 600,
+                          fill: '#1E293B',
+                          fontVariantNumeric: 'tabular-nums',
+                        }}
+                      />
+                      {complianceRows.map((row) => {
+                        const pct = row.compliancePct ?? 0;
+                        const barColor =
+                          pct >= 90 ? '#00753A' : pct >= 75 ? '#E6A608' : '#9E2A2B';
+                        return (
+                          <Cell
+                            key={row.id_sistema}
+                            fill={barColor}
+                            fillOpacity={row.n < 15 ? 0.5 : 0.95}
+                          />
+                        );
+                      })}
+                    </Bar>
                   </BarChart>
                 </ResponsiveContainer>
               </div>
@@ -3072,15 +3123,22 @@ export default function DashboardMonitor({
                 {complianceRows.map((row) => (
                   <span
                     key={row.id_sistema}
-                    className="rounded-full bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 tabular-nums"
+                    className="inline-flex items-center gap-1.5 rounded-full bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 tabular-nums"
                   >
-                    {row.id_sistema}:{' '}
-                    {row.compliancePct === null
-                      ? 'Sin rango definido'
-                      : `${row.compliancePct}% (n = ${row.n})`}
-                    {row.fotoperiodoLogradoHoras !== null && row.fotoperiodoPlanHoras !== null
-                      ? ` · Luz ${row.fotoperiodoLogradoHoras}/${row.fotoperiodoPlanHoras}h`
-                      : ''}
+                    <span>
+                      {row.id_sistema}:{' '}
+                      {row.compliancePct === null
+                        ? 'Sin rango definido'
+                        : `${row.compliancePct}% (n = ${row.n})`}
+                      {row.fotoperiodoLogradoHoras !== null && row.fotoperiodoPlanHoras !== null
+                        ? ` · Luz ${row.fotoperiodoLogradoHoras}/${row.fotoperiodoPlanHoras}h`
+                        : ''}
+                    </span>
+                    {row.compliancePct !== null && row.n < 15 && (
+                      <span className="rounded-full bg-[#F3E5D8] px-1.5 py-0.5 text-[10px] font-semibold text-[#5C3419]">
+                        Muestra baja
+                      </span>
+                    )}
                   </span>
                 ))}
               </div>
@@ -3088,12 +3146,20 @@ export default function DashboardMonitor({
 
             {/* Gráfico 2: Correlación Caudal vs Consumo Hídrico */}
             <div className="rounded-2xl bg-[#F4F6F5] p-4">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <h4 className="text-sm font-semibold text-slate-900">
                   Correlación Caudal vs. Consumo Hídrico
                 </h4>
-                <span className="rounded-full bg-[#F3E5D8] px-2.5 py-0.5 text-[10px] font-semibold text-[#5C3419]">
-                  Indicio operativo
+                <span
+                  className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold tabular-nums ${
+                    correlationPearson.r !== null
+                      ? 'bg-[#E2EFE6] text-[#1B432C]'
+                      : 'bg-[#F3E5D8] text-[#5C3419]'
+                  }`}
+                >
+                  {correlationPearson.r !== null
+                    ? `r = ${correlationPearson.r} (n = ${correlationPearson.n})`
+                    : 'Muestra insuficiente'}
                 </span>
               </div>
               <p className="mb-3 text-xs text-slate-500">
@@ -3104,15 +3170,31 @@ export default function DashboardMonitor({
                   <ComposedChart data={correlationSeries}>
                     <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
                     <XAxis dataKey="bucket" tick={{ fontSize: 10, fill: '#475569' }} />
-                    <YAxis yAxisId="left" tick={{ fontSize: 11, fill: '#475569' }} />
-                    <YAxis yAxisId="right" orientation="right" tick={{ fontSize: 11, fill: '#475569' }} />
+                    <YAxis
+                      yAxisId="left"
+                      width={56}
+                      unit=" L"
+                      tick={{ fontSize: 11, fill: '#475569' }}
+                    />
+                    <YAxis
+                      yAxisId="right"
+                      orientation="right"
+                      width={68}
+                      unit=" L/min"
+                      tick={{ fontSize: 11, fill: '#475569' }}
+                    />
                     <Tooltip />
-                    <Legend wrapperStyle={{ fontSize: 11 }} />
+                    <Legend
+                      wrapperStyle={{ fontSize: 11 }}
+                      formatter={(value) => (
+                        <span className="font-medium text-slate-800">{value}</span>
+                      )}
+                    />
                     <Bar
                       yAxisId="left"
                       dataKey="consumo_hidrico"
                       name="Consumo hídrico (L)"
-                      fill="#DCE7E1"
+                      fill="#527965"
                       radius={[6, 6, 0, 0]}
                     />
                     <Line
@@ -3133,22 +3215,27 @@ export default function DashboardMonitor({
       )}
 
       {/* MODAL CON PORTAL PARA RESOLUCIÓN DE ALERTAS / ACCIÓN CORRECTIVA */}
-      {resolveModalState &&
+      {isResolveModalMounted &&
+        activeResolveModal &&
         typeof document !== 'undefined' &&
         createPortal(
           <div
             role="dialog"
             aria-modal="true"
             aria-labelledby="resolve-alert-modal-title"
-            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-xs"
+            className={`fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-xs ${
+              isResolveModalClosing ? 'animate-backdrop-out pointer-events-none' : 'animate-backdrop-in'
+            }`}
             onClick={() => {
-              if (!resolveModalState.busy) setResolveModalState(null);
+              if (!activeResolveModal.busy) setResolveModalState(null);
             }}
           >
             <form
               onSubmit={(e) => void handleSubmitResolveModal(e)}
               onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-md space-y-4 rounded-3xl bg-white p-6 shadow-xl"
+              className={`w-full max-w-md space-y-4 rounded-3xl bg-white p-6 shadow-xl ${
+                isResolveModalClosing ? 'animate-modal-out' : 'animate-modal-in'
+              }`}
             >
               <div className="flex items-start justify-between gap-3">
                 <div>
@@ -3156,21 +3243,21 @@ export default function DashboardMonitor({
                     id="resolve-alert-modal-title"
                     className="text-base font-bold text-slate-900"
                   >
-                    {resolveModalState.mode === 'edit_action'
+                    {activeResolveModal.mode === 'edit_action'
                       ? 'Editar Acción Correctiva'
-                      : resolveModalState.mode === 'batch'
-                        ? `Resolver ${resolveModalState.alerts.length} alertas en lote`
+                      : activeResolveModal.mode === 'batch'
+                        ? `Resolver ${activeResolveModal.alerts.length} alertas en lote`
                         : 'Resolver Alerta con Trazabilidad'}
                   </h3>
                   <p className="mt-1 text-xs text-slate-500">
-                    {resolveModalState.mode === 'batch'
-                      ? `Se cerrarán ${resolveModalState.alerts.length} alertas del mismo alcance con esta causa raíz.`
-                      : `Sensor ${resolveModalState.alerts[0]?.id_sensor} (${resolveModalState.alerts[0]?.id_sistema})`}
+                    {activeResolveModal.mode === 'batch'
+                      ? `Se cerrarán ${activeResolveModal.alerts.length} alertas del mismo alcance con esta causa raíz.`
+                      : `Sensor ${activeResolveModal.alerts[0]?.id_sensor} (${activeResolveModal.alerts[0]?.id_sistema})`}
                   </p>
                 </div>
                 <button
                   type="button"
-                  disabled={resolveModalState.busy}
+                  disabled={activeResolveModal.busy}
                   onClick={() => setResolveModalState(null)}
                   aria-label="Cerrar modal"
                   className="rounded-full p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
@@ -3179,7 +3266,7 @@ export default function DashboardMonitor({
                 </button>
               </div>
 
-              {resolveModalState.mode !== 'edit_action' && (
+              {activeResolveModal.mode !== 'edit_action' && (
                 <div>
                   <label
                     htmlFor="alert-causa-raiz"
@@ -3189,7 +3276,7 @@ export default function DashboardMonitor({
                   </label>
                   <CustomSelect
                     id="alert-causa-raiz"
-                    value={resolveModalState.causaRaiz}
+                    value={activeResolveModal.causaRaiz}
                     onChange={(nextVal) =>
                       setResolveModalState((prev) =>
                         prev ? { ...prev, causaRaiz: nextVal as CausaRaizAlerta } : null,
@@ -3209,13 +3296,13 @@ export default function DashboardMonitor({
                   className="mb-1.5 block text-xs font-semibold text-slate-700"
                 >
                   Acción correctiva{' '}
-                  {resolveModalState.mode === 'edit_action' ? '(5–300 caracteres)' : '(opcional)'}
+                  {activeResolveModal.mode === 'edit_action' ? '(5–300 caracteres)' : '(opcional)'}
                 </label>
                 <textarea
                   id="alert-accion-correctiva"
                   rows={3}
                   maxLength={300}
-                  value={resolveModalState.accionCorrectiva}
+                  value={activeResolveModal.accionCorrectiva}
                   onChange={(e) =>
                     setResolveModalState((prev) =>
                       prev ? { ...prev, accionCorrectiva: e.target.value, error: null } : null,
@@ -3226,16 +3313,16 @@ export default function DashboardMonitor({
                 />
               </div>
 
-              {resolveModalState.error && (
+              {activeResolveModal.error && (
                 <p role="alert" className="rounded-xl bg-[#FDF7F7] px-3 py-2 text-xs font-medium text-[#9E2A2B]">
-                  {resolveModalState.error}
+                  {activeResolveModal.error}
                 </p>
               )}
 
               <div className="flex items-center justify-end gap-2 pt-2">
                 <button
                   type="button"
-                  disabled={resolveModalState.busy}
+                  disabled={activeResolveModal.busy}
                   onClick={() => setResolveModalState(null)}
                   className="rounded-xl px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100"
                 >
@@ -3243,12 +3330,12 @@ export default function DashboardMonitor({
                 </button>
                 <button
                   type="submit"
-                  disabled={resolveModalState.busy}
+                  disabled={activeResolveModal.busy}
                   className="rounded-xl bg-[#00753A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#00612F] disabled:opacity-50"
                 >
-                  {resolveModalState.busy
+                  {activeResolveModal.busy
                     ? 'Guardando...'
-                    : resolveModalState.mode === 'edit_action'
+                    : activeResolveModal.mode === 'edit_action'
                       ? 'Guardar acción'
                       : 'Confirmar resolución'}
                 </button>

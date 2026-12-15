@@ -6,9 +6,19 @@ import type {
   PeriodDeltaMetric,
 } from '../utils/reportAnalytics';
 
+export interface ResolutionRateKpi {
+  currentRate: number | null;
+  currentResolved: number;
+  currentTotal: number;
+  previousRate: number | null;
+  previousTotal: number;
+  deltaPp: number | null;
+}
+
 export interface ReportExecutiveSummaryProps {
   summaryLines: string[];
   deltas: PeriodDeltaMetric[];
+  resolutionKpi: ResolutionRateKpi;
   trafficLight: CropTrafficLightRow[];
   reliability: DataReliabilitySummary;
 }
@@ -114,6 +124,7 @@ function CropTrafficRowCard({ row }: { row: CropTrafficLightRow }) {
 export default function ReportExecutiveSummary({
   summaryLines,
   deltas,
+  resolutionKpi,
   trafficLight,
   reliability,
 }: ReportExecutiveSummaryProps) {
@@ -139,8 +150,8 @@ export default function ReportExecutiveSummary({
         </ul>
       </div>
 
-      {/* Bloque B — 4 Tarjetas KPI con Delta vs. período anterior */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4 print:grid-cols-2">
+      {/* Bloque B — Tarjetas KPI Ejecutivas con Delta vs. período anterior */}
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-5 print:grid-cols-3">
         {deltas.map((metric) => {
           const badgeStyle = getTrendBadgeStyle(metric.trend);
           const deltaLabel = formatDeltaText(metric);
@@ -170,6 +181,44 @@ export default function ReportExecutiveSummary({
             </div>
           );
         })}
+
+        {/* KPI Ejecutivo consolidado: Tasa de resolución de alertas */}
+        <div className="print-break-inside-avoid rounded-3xl bg-white p-5 shadow-[0_2px_12px_rgba(15,23,42,0.03)]">
+          <p className="text-xs font-semibold text-slate-500">Tasa de Resolución</p>
+          <p className="mt-2 text-2xl font-bold tracking-tight text-slate-900 tabular-nums">
+            {resolutionKpi.currentTotal === 0
+              ? 'Sin alertas'
+              : `${resolutionKpi.currentRate}%`}
+          </p>
+
+          <div className="mt-3 flex flex-wrap items-center gap-1.5">
+            {resolutionKpi.deltaPp === null ? (
+              <span className="inline-flex items-center rounded-full bg-[#F4F6F5] px-2.5 py-0.5 text-xs font-semibold text-slate-600 tabular-nums">
+                Sin datos previos
+              </span>
+            ) : (
+              <span
+                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold tabular-nums ${
+                  resolutionKpi.deltaPp > 0
+                    ? 'bg-[#E2EFE6] text-[#1B432C]'
+                    : resolutionKpi.deltaPp < 0
+                      ? 'bg-[#FAD5CE] text-[#5C1D16]'
+                      : 'bg-[#F4F6F5] text-slate-600'
+                }`}
+              >
+                {resolutionKpi.deltaPp > 0 && <TrendingUp className="h-3 w-3" />}
+                {resolutionKpi.deltaPp < 0 && <TrendingDown className="h-3 w-3" />}
+                {resolutionKpi.deltaPp > 0 ? '+' : ''}
+                {resolutionKpi.deltaPp} pp vs. período anterior
+              </span>
+            )}
+          </div>
+
+          <p className="mt-2 text-[11px] font-medium text-slate-500 tabular-nums">
+            {resolutionKpi.currentResolved}/{resolutionKpi.currentTotal} resueltas · n ={' '}
+            {resolutionKpi.previousTotal} previo
+          </p>
+        </div>
       </div>
 
       {/* Bloque C — Semáforo por Cultivo */}

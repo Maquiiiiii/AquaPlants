@@ -9,6 +9,7 @@ import {
   type TipoVariable,
 } from '../types/domain';
 import { diagnoseAlert } from '../utils/alertDiagnostics';
+import { computeHarvestCountdown } from '../data/cropCatalog';
 import { formatVariableLabel } from '../utils/formatters';
 
 export interface ActiveAlertRowProps {
@@ -72,19 +73,30 @@ export function AlertCropInstallationBlock({
         {instalacionText}
       </p>
 
-      {instalacion?.ubicacion_descifrada && (
-        <p
-          title={instalacion.ubicacion_descifrada}
-          className="max-w-[220px] truncate text-[11px] text-[#5E6D65]"
-        >
-          {instalacion.ubicacion_descifrada}
-        </p>
-      )}
+      {instalacion?.ubicacion_descifrada &&
+        !instalacion.ubicacion_descifrada.startsWith('Descifrado pendiente') && (
+          <p
+            title={instalacion.ubicacion_descifrada}
+            className="max-w-[220px] truncate text-[11px] text-[#5E6D65]"
+          >
+            {instalacion.ubicacion_descifrada}
+          </p>
+        )}
 
       {cultivo && (
         <p className="text-xs text-[#5E6D65] tabular-nums">
           {cultivo.estado}
           {diasDesdeSiembra !== null ? ` · Día ${diasDesdeSiembra}` : ''}
+          {(() => {
+            const countdown = computeHarvestCountdown(
+              cultivo.nombre_planta,
+              cultivo.fecha_siembra,
+              cultivo.estado,
+            );
+            return countdown.status !== 'unknown'
+              ? ` · Cosecha: ${countdown.compactLabel}`
+              : '';
+          })()}
         </p>
       )}
     </div>
@@ -146,6 +158,36 @@ export default function ActiveAlertRow({
     alerta.nivel === 'Crítica'
       ? 'bg-[#FAD5CE] text-[#5C1D16]'
       : 'bg-[#F3E5D8] text-[#5C3419]';
+
+  const tableActionControls = (
+    <div className="flex items-center justify-end gap-1.5">
+      {onViewTrend && (
+        <button
+          type="button"
+          title="Ver tendencia"
+          aria-label="Ver tendencia"
+          onClick={() => onViewTrend(alerta)}
+          className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#E2EFE6] text-[#1B432C] transition-colors duration-200 hover:bg-[#00753A] hover:text-white"
+        >
+          <Activity className="h-3.5 w-3.5" />
+        </button>
+      )}
+      {canResolve ? (
+        <button
+          type="button"
+          onClick={() => onResolve(alerta)}
+          className="inline-flex h-8 items-center justify-center gap-1 whitespace-nowrap rounded-full bg-white px-3 text-xs font-semibold text-[#00753A] shadow-2xs transition-colors duration-200 hover:bg-[#00753A] hover:text-white"
+        >
+          <Check className="h-3.5 w-3.5" />
+          Resolver
+        </button>
+      ) : (
+        <span className="inline-flex rounded-full bg-[#F4F6F5] px-2.5 py-1 text-xs font-medium text-slate-500">
+          Atención por encargado
+        </span>
+      )}
+    </div>
+  );
 
   const actionControls = (
     <div className="flex flex-wrap items-center justify-end gap-1.5">
@@ -258,23 +300,14 @@ export default function ActiveAlertRow({
 
   return (
     <tr className="align-top transition-colors hover:bg-[#FAF0F0]/80">
-      <td className="whitespace-nowrap px-3 py-3.5">
-        <div className="flex flex-col items-start gap-1">
+      <td className="px-3 py-3">
+        <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
           <span
             className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold ${severityBadgeClass}`}
           >
             {alerta.nivel}
           </span>
-          {diagnostic.posibleFallaSensor && (
-            <span className="inline-flex items-center gap-1 rounded-full bg-[#F3E5D8] px-2 py-0.5 text-[11px] font-semibold text-[#5C3419]">
-              <AlertCircle className="h-3 w-3" />
-              Verificar sensor
-            </span>
-          )}
         </div>
-      </td>
-
-      <td className="px-3 py-3.5">
         <AlertCropInstallationBlock
           idSistema={alerta.id_sistema}
           instalacion={instalacion}
@@ -283,28 +316,32 @@ export default function ActiveAlertRow({
         />
       </td>
 
-      <td className="whitespace-nowrap px-3 py-3.5 text-slate-700">
-        <span className="font-sans font-semibold text-slate-800 tabular-nums">
-          {alerta.id_sensor}
-        </span>{' '}
-        · {formatVariableLabel(alerta.tipo_variable)}
-      </td>
-
-      <td className="whitespace-nowrap px-3 py-3.5">
-        <div className="flex items-baseline gap-1.5">
+      <td className="px-3 py-3">
+        <div className="flex flex-wrap items-baseline gap-1.5">
           <p className="font-bold text-slate-900 tabular-nums">
             {alerta.valor_registrado} {unitLabel}
           </p>
-          {deviationBadge && (
-            <span className="rounded-full bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-700 tabular-nums">
-              {deviationBadge}
+          {diagnostic.posibleFallaSensor ? (
+            <span className="inline-flex items-center gap-1 rounded-full bg-[#F3E5D8] px-2 py-0.5 text-[11px] font-semibold text-[#5C3419]">
+              <AlertCircle className="h-3 w-3" />
+              Verificar sensor
             </span>
+          ) : (
+            deviationBadge && (
+              <span className="rounded-full bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-700 tabular-nums">
+                {deviationBadge}
+              </span>
+            )
           )}
         </div>
-        <p className="mt-0.5 text-xs text-slate-500 tabular-nums">{thresholdLabel}</p>
+        <p className="mt-0.5 text-xs text-slate-700 tabular-nums">
+          <span className="font-semibold text-slate-800">{alerta.id_sensor}</span> ·{' '}
+          {formatVariableLabel(alerta.tipo_variable)}
+        </p>
+        <p className="mt-0.5 text-[11px] text-slate-500 tabular-nums">{thresholdLabel}</p>
       </td>
 
-      <td className="max-w-sm px-3 py-3.5 text-xs">
+      <td className="max-w-[280px] px-3 py-3 text-xs">
         <p className="font-semibold text-slate-800 tabular-nums">{summaryText}</p>
         <p className="mt-0.5 text-slate-600">{hypothesisText}</p>
         <p className="mt-1 font-medium text-[#1B432C]">{diagnostic.accionSugerida}</p>
@@ -324,12 +361,12 @@ export default function ActiveAlertRow({
         )}
       </td>
 
-      <td title={alerta.timestamp} className="whitespace-nowrap px-3 py-3.5">
+      <td title={alerta.timestamp} className="whitespace-nowrap px-3 py-3 tabular-nums">
         <p className="text-sm font-semibold text-slate-800">{timestampRelative}</p>
-        <p className="mt-0.5 text-xs text-slate-500 tabular-nums">{timestampExact}</p>
+        <p className="mt-0.5 text-xs text-slate-500">{timestampExact}</p>
       </td>
 
-      <td className="whitespace-nowrap px-3 py-3.5 text-right">{actionControls}</td>
+      <td className="whitespace-nowrap px-3 py-3 text-right">{tableActionControls}</td>
     </tr>
   );
 }

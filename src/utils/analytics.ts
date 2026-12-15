@@ -204,16 +204,25 @@ export interface WaterFlowPoint {
 }
 
 export function computeWaterFlowCorrelation(mediciones: readonly Medicion[]): WaterFlowPoint[] {
-  const buckets = new Map<string, { consumoSum: number; consumoN: number; caudalSum: number; caudalN: number }>();
+  const buckets = new Map<
+    string,
+    { label: string; consumoSum: number; consumoN: number; caudalSum: number; caudalN: number }
+  >();
 
-  const sorted = [...mediciones].sort((a, b) => a.timestamp.localeCompare(b.timestamp));
+  const sorted = [...mediciones].sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp));
   for (const m of sorted) {
     if (m.tipo_variable !== 'consumo_hidrico' && m.tipo_variable !== 'caudal') continue;
     const d = new Date(m.timestamp);
     if (Number.isNaN(d.getTime())) continue;
-    const key = `${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:00`;
+    const yyyy = d.getFullYear();
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    const hh = String(d.getHours()).padStart(2, '0');
+    const sortKey = `${yyyy}-${mm}-${dd} ${hh}:00`;
+    const displayLabel = `${dd}/${mm} ${hh}:00`;
 
-    const current = buckets.get(key) ?? {
+    const current = buckets.get(sortKey) ?? {
+      label: displayLabel,
       consumoSum: 0,
       consumoN: 0,
       caudalSum: 0,
@@ -227,16 +236,68 @@ export function computeWaterFlowCorrelation(mediciones: readonly Medicion[]): Wa
       current.caudalSum += m.valor;
       current.caudalN += 1;
     }
-    buckets.set(key, current);
+    buckets.set(sortKey, current);
   }
 
   return Array.from(buckets.entries())
+    .sort(([a], [b]) => a.localeCompare(b))
     .slice(-24)
-    .map(([bucket, acc]) => ({
-      bucket,
+    .map(([, acc]) => ({
+      bucket: acc.label,
       consumo_hidrico: acc.consumoN > 0 ? Number((acc.consumoSum / acc.consumoN).toFixed(2)) : null,
       caudal: acc.caudalN > 0 ? Number((acc.caudalSum / acc.caudalN).toFixed(2)) : null,
     }));
+}
+
+export interface PearsonCorrelationResult {
+  r: number | null;
+  n: number;
+}
+
+export function computeWaterFlowPearsonR(
+  points: readonly WaterFlowPoint[],
+): PearsonCorrelationResult {
+  const pairs: Array<{ x: number; y: number }> = [];
+  for (const p of points) {
+    if (
+      p.consumo_hidrico !== null &&
+      p.caudal !== null &&
+      Number.isFinite(p.consumo_hidrico) &&
+      Number.isFinite(p.caudal)
+    ) {
+      pairs.push({ x: p.consumo_hidrico, y: p.caudal });
+    }
+  }
+
+  const n = pairs.length;
+  if (n < 5) {
+    return { r: null, n };
+  }
+
+  const meanX = pairs.reduce((acc, p) => acc + p.x, 0) / n;
+  const meanY = pairs.reduce((acc, p) => acc + p.y, 0) / n;
+
+  let cov = 0;
+  let varX = 0;
+  let varY = 0;
+  for (const p of pairs) {
+    const dx = p.x - meanX;
+    const dy = p.y - meanY;
+    cov += dx * dy;
+    varX += dx * dx;
+    varY += dy * dy;
+  }
+
+  if (varX <= 0 || varY <= 0) {
+    return { r: null, n };
+  }
+
+  const r = cov / Math.sqrt(varX * varY);
+  if (!Number.isFinite(r)) {
+    return { r: null, n };
+  }
+
+  return { r: Number(r.toFixed(2)), n };
 }
 
 export interface RootCauseCount {
