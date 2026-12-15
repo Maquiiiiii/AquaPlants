@@ -508,16 +508,31 @@ export default function ManagementReport({
           cult.fecha_siembra,
           cult.estado,
           nowMs,
+          cult.diasCiclo,
         );
         const countdown = computeHarvestCountdown(
           cult.nombre_planta,
           cult.fecha_siembra,
           cult.estado,
           nowMs,
+          cult.diasCiclo,
         );
         const harvestWindow = matchedCrop
           ? computeHarvestEstimate(matchedCrop, cult.fecha_siembra)
           : null;
+        let customHarvestLabel: string | null = null;
+        if (cult.diasCiclo && cult.diasCiclo > 0) {
+          const parsedStart = Date.parse(`${cult.fecha_siembra}T00:00:00.000Z`);
+          if (!Number.isNaN(parsedStart)) {
+            const estDate = new Intl.DateTimeFormat('es-CL', {
+              day: '2-digit',
+              month: 'short',
+              year: 'numeric',
+              timeZone: 'UTC',
+            }).format(new Date(parsedStart + Math.round(cult.diasCiclo) * 86_400_000));
+            customHarvestLabel = `${estDate} (${Math.round(cult.diasCiclo)} d)`;
+          }
+        }
         const sysCompliance = complianceBySystem.get(cult.id_sistema);
 
         const hasWaterSensor = filteredSensores.some(
@@ -550,9 +565,11 @@ export default function ManagementReport({
           isNearHarvest: progress?.isNearHarvest ?? false,
           countdownLabel: countdown.label,
           countdownStatus: countdown.status,
-          harvestLabel: harvestWindow
-            ? `${harvestWindow.minDateLabel} – ${harvestWindow.maxDateLabel}`
-            : 'Especie personalizada',
+          harvestLabel:
+            customHarvestLabel ??
+            (harvestWindow
+              ? `${harvestWindow.minDateLabel} – ${harvestWindow.maxDateLabel}`
+              : 'Especie personalizada'),
           compliancePct: sysCompliance?.compliancePct ?? null,
           waterStatusLabel,
           hasWaterValue: hasWaterSensor && waterTotalL !== null,
@@ -1092,7 +1109,7 @@ export default function ManagementReport({
         <h3 className="text-base font-semibold text-slate-900">
           3. Indicadores de Gestión de Alertas
         </h3>
-        <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-5">
           <div className="rounded-2xl bg-[#F4F6F5] p-4">
             <p className="text-xs font-medium text-slate-500">Total histórico</p>
             <p className="mt-1 text-2xl font-bold text-slate-900 tabular-nums">
@@ -1115,6 +1132,12 @@ export default function ManagementReport({
             <p className="text-xs font-medium text-[#1D3B2C]/80">Tasa de resolución</p>
             <p className="mt-1 text-2xl font-bold text-[#1D3B2C] tabular-nums">
               {alertSummary.tasaResolucion}%
+            </p>
+          </div>
+          <div className="col-span-2 rounded-2xl bg-[#F4F6F5] p-4 sm:col-span-1">
+            <p className="text-xs font-medium text-slate-500">MTTR (Tiempo medio)</p>
+            <p className="mt-1 text-2xl font-bold text-slate-900 tabular-nums">
+              {mttrStats.averageMin !== null ? `${mttrStats.averageMin} min` : 'Sin datos'}
             </p>
           </div>
         </div>

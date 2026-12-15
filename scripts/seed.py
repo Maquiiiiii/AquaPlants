@@ -158,21 +158,21 @@ def build_seed_data(key_version: str, master_secret: str) -> tuple[
         )
 
     raw_cultivos = [
-        ("CULT-01", "INST-01", "Lechuga Costina", "2026-11-05", "Activo", 42),
-        ("CULT-02", "INST-01", "Albahaca Genovesa", "2026-11-12", "Activo", 35),
-        ("CULT-03", "INST-01", "Rúcula", "2026-10-20", "En cosecha", 30),
-        ("CULT-04", "INST-02", "Tomate Cherry", "2026-10-08", "Activo", 75),
-        ("CULT-05", "INST-02", "Espinaca Baby", "2026-11-18", "Activo", 36),
-        ("CULT-06", "INST-03", "Lechuga Marina", "2026-11-01", "En cosecha", 40),
-        ("CULT-07", "INST-03", "Menta Piperita", "2026-11-22", "Activo", 45),
-        ("CULT-08", "INST-04", "Frutilla Albión", "2026-09-25", "En cosecha", 90),
-        ("CULT-09", "INST-04", "Kale Rizado", "2026-11-10", "Activo", 55),
-        ("CULT-10", "INST-05", "Lechuga Costina", "2026-11-25", "Activo", 42),
-        ("CULT-11", "INST-05", "Cilantro", "2026-11-29", "Activo", 35),
-        ("CULT-12", "INST-06", "Espinaca Baby", "2026-09-10", "Inactivo", 36),
-        ("CULT-13", "INST-06", "Albahaca Genovesa", "2026-10-14", "Inactivo", 35),
-        ("CULT-14", "INST-07", "Tomate Cherry", "2026-10-19", "Activo", 75),
-        ("CULT-15", "INST-07", "Frutilla Albión", "2026-11-03", "Activo", 90),
+        ("CULT-01", "INST-01", "Lechuga Costina", "2026-11-26", "Activo", 42),
+        ("CULT-02", "INST-01", "Albahaca Genovesa", "2026-12-01", "Activo", 35),
+        ("CULT-03", "INST-01", "Rúcula", "2026-11-20", "En cosecha", 30),
+        ("CULT-04", "INST-02", "Tomate Cherry", "2026-11-10", "Activo", 75),
+        ("CULT-05", "INST-02", "Espinaca Baby", "2026-12-03", "Activo", 36),
+        ("CULT-06", "INST-03", "Lechuga Marina", "2026-11-22", "En cosecha", 40),
+        ("CULT-07", "INST-03", "Menta Piperita", "2026-12-05", "Activo", 45),
+        ("CULT-08", "INST-04", "Frutilla Albión", "2026-11-05", "En cosecha", 90),
+        ("CULT-09", "INST-04", "Kale Rizado", "2026-11-28", "Activo", 55),
+        ("CULT-10", "INST-05", "Lechuga Costina", "2026-12-06", "Activo", 42),
+        ("CULT-11", "INST-05", "Cilantro", "2026-12-08", "Activo", 35),
+        ("CULT-12", "INST-06", "Espinaca Baby", "2026-11-18", "Inactivo", 36),
+        ("CULT-13", "INST-06", "Albahaca Genovesa", "2026-11-24", "Inactivo", 35),
+        ("CULT-14", "INST-07", "Tomate Cherry", "2026-11-15", "Activo", 75),
+        ("CULT-15", "INST-07", "Frutilla Albión", "2026-11-25", "Activo", 90),
     ]
 
     cultivos: list[tuple[str, dict]] = [
@@ -196,7 +196,7 @@ def build_seed_data(key_version: str, master_secret: str) -> tuple[
         ("SENS-02", "SEN-NUT-11", "INST-01", "ESP32-INST01", "nutrientes", "ppm", 750.0, 1250.0, "Activo"),
         ("SENS-03", "SEN-TMP-11", "INST-01", "ESP32-INST01", "temperatura", "°C", 16.0, 26.0, "Activo"),
         ("SENS-04", "SEN-HUM-11", "INST-01", "ESP32-INST01", "humedad", "%", 55.0, 80.0, "Activo"),
-        ("SENS-05", "SEN-NIV-11", "INST-01", "ESP32-INST01", "nivel_reservorio", "%", 25.0, 95.0, "Activo"),
+        ("SENS-05", "SEN-CON-11", "INST-01", "ESP32-INST01", "consumo_hidrico", "L", 12.0, 50.0, "Activo"),
 
         ("SENS-06", "SEN-CAU-12", "INST-02", "ESP32-INST02", "caudal", "L/min", 3.0, 11.0, "Activo"),
         ("SENS-07", "SEN-NUT-12", "INST-02", "ESP32-INST02", "nutrientes", "mS/cm", 1.4, 2.6, "Activo"),
@@ -208,13 +208,13 @@ def build_seed_data(key_version: str, master_secret: str) -> tuple[
         ("SENS-12", "SEN-NUT-13", "INST-03", "ESP32-INST03", "nutrientes", "ppm", 700.0, 1150.0, "Activo"),
         ("SENS-13", "SEN-FOT-13", "INST-03", "ESP32-INST03", "fotoperiodo", "horas", 12.0, 16.0, "Activo"),
         ("SENS-14", "SEN-TMP-13", "INST-03", "ESP32-INST03", "temperatura", "°C", 17.0, 25.0, "Activo"),
-        ("SENS-15", "SEN-NIV-13", "INST-03", "ESP32-INST03", "nivel_reservorio", "%", 30.0, 90.0, "Activo"),
+        ("SENS-15", "SEN-CON-13", "INST-03", "ESP32-INST03", "consumo_hidrico", "L", 10.0, 45.0, "Activo"),
 
         ("SENS-16", "SEN-CAU-14", "INST-04", "ESP32-INST04", "caudal", "L/min", 3.5, 12.0, "Activo"),
         ("SENS-17", "SEN-NUT-14", "INST-04", "ESP32-INST04", "nutrientes", "mS/cm", 1.2, 2.2, "Activo"),
         ("SENS-18", "SEN-TMP-14", "INST-04", "ESP32-INST04", "temperatura", "°C", 15.0, 26.0, "Activo"),
         ("SENS-19", "SEN-HUM-14", "INST-04", "ESP32-INST04", "humedad", "%", 60.0, 85.0, "Activo"),
-        ("SENS-20", "SEN-FOT-14", "INST-04", "ESP32-INST04", "fotoperiodo", "horas", 10.0, 15.0, "Activo"),
+        ("SENS-20", "SEN-CON-14", "INST-04", "ESP32-INST04", "consumo_hidrico", "L", 18.0, 65.0, "Activo"),
 
         ("SENS-21", "SEN-CAU-15", "INST-05", "ESP32-INST05", "caudal", "L/min", 4.0, 14.0, "Activo"),
         ("SENS-22", "SEN-NUT-15", "INST-05", "ESP32-INST05", "nutrientes", "ppm", 800.0, 1300.0, "Activo"),

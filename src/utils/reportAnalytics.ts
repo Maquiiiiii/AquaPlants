@@ -88,6 +88,7 @@ export interface CropTrafficLightRow {
   alertasCriticasActivas: number;
   semaforo: CropTrafficLightColor;
   forzadoPorAlertaCritica: boolean;
+  diagnosticoAccion?: string;
 }
 
 export interface DataReliabilitySummary {
@@ -556,6 +557,79 @@ export function computePeriodDeltas(input: {
   ];
 }
 
+function buildTrafficLightDiagnosis(
+  semaforo: CropTrafficLightColor,
+  activeAlerts: readonly Alerta[],
+  sysMediciones: readonly Medicion[],
+  sysSensores: readonly Sensor[],
+  slaRate: number | null,
+  dpvOptimoPct: number | null,
+): string | undefined {
+  if (semaforo === 'verde') return undefined;
+
+  if (activeAlerts.length > 0) {
+    const prioritized = [...activeAlerts].sort((a, b) => {
+      if (a.nivel !== b.nivel) return a.nivel === 'Crítica' ? -1 : 1;
+      return b.timestamp.localeCompare(a.timestamp);
+    })[0];
+
+    const v = prioritized.valor_registrado;
+    const isLow = prioritized.umbral_superado.toLowerCase().includes('mín') ||
+      prioritized.umbral_superado.toLowerCase().includes('crítico');
+
+    switch (prioritized.tipo_variable) {
+      case 'caudal':
+        return isLow
+          ? `Caudal bajo (${v} L/min) → Revisar bomba, filtros o boquillas`
+          : `Caudal excesivo (${v} L/min) → Regular válvula o revisar fuga`;
+      case 'temperatura':
+        return isLow
+          ? `Temperatura baja (${v} °C) → Ajustar calefacción / cierre térmico`
+          : `Temperatura alta (${v} °C) → Activar ventilación o sombreado`;
+      case 'humedad':
+        return isLow
+          ? `Humedad baja (${v}%) → Activar nebulización`
+          : `Humedad alta (${v}%) → Reforzar ventilación / deshumidificación`;
+      case 'nutrientes':
+        return `Nutrientes fuera de rango (${v}) → Calibrar solución nutritiva`;
+      case 'nivel_reservorio':
+        return isLow
+          ? `Reservorio crítico (${v}%) → Rellenar estanque de inmediato`
+          : `Nivel de reservorio elevado (${v}%) → Revisar válvula de llenado`;
+      case 'fotoperiodo':
+        return `Fotoperíodo alterado (${v} h) → Verificar temporizador LED`;
+      case 'consumo_hidrico':
+        return `Consumo hídrico anómalo (${v} L) → Inspeccionar estanque y líneas`;
+      default:
+        return `${prioritized.tipo_variable} fuera de rango (${v}) → Inspeccionar sensor ${prioritized.id_sensor}`;
+    }
+  }
+
+  if (slaRate !== null && slaRate < 90 && sysMediciones.length > 0) {
+    const sensorMap = new Map(sysSensores.map((s) => [s.id_sensor, s]));
+    const outOfRangeByVar = new Map<string, number>();
+    for (const m of sysMediciones) {
+      const sen = sensorMap.get(m.id_sensor);
+      if (!sen) continue;
+      if (m.valor < sen.umbral_min || m.valor > sen.umbral_max) {
+        outOfRangeByVar.set(m.tipo_variable, (outOfRangeByVar.get(m.tipo_variable) ?? 0) + 1);
+      }
+    }
+    const top = Array.from(outOfRangeByVar.entries()).sort((a, b) => b[1] - a[1])[0];
+    if (top) {
+      return `Cumplimiento ${slaRate}% (${top[0]} fuera de rango en ${top[1]} lecturas) → Ajustar umbrales o dosificación`;
+    }
+  }
+
+  if (slaRate === null) {
+    return 'Sin lecturas recientes → Verificar enlace o asignar sensores';
+  }
+  if (dpvOptimoPct === null) {
+    return 'Sin lecturas de DPV → Vincular sensor de temperatura y humedad';
+  }
+  return undefined;
+}
+
 export function computeCropTrafficLight(input: {
   cultivos: readonly Cultivo[];
   instalaciones: readonly Instalacion[];
@@ -589,11 +663,11 @@ export function computeCropTrafficLight(input: {
     );
     const sla = computeComplianceRate(sysMediciones, sysSensores);
 
-    const alertasCriticasActivas = input.alertas.filter(
-      (a) =>
-        a.id_sistema === cultivo.id_sistema &&
-        a.estado === 'Activa' &&
-        a.nivel === 'Crítica',
+    const sysActiveAlerts = input.alertas.filter(
+      (a) => a.id_sistema === cultivo.id_sistema && a.estado === 'Activa',
+    );
+    const alertasCriticasActivas = sysActiveAlerts.filter(
+      (a) => a.nivel === 'Crítica',
     ).length;
 
     let semaforo: CropTrafficLightColor = 'rojo';
@@ -609,6 +683,16 @@ export function computeCropTrafficLight(input: {
       semaforo = 'rojo';
     }
 
+    const dpvOptimoPct = vpd.bySystem.get(cultivo.id_sistema)?.dpvOptimoPct ?? null;
+    const diagnosticoAccion = buildTrafficLightDiagnosis(
+      semaforo,
+      sysActiveAlerts,
+      sysMediciones,
+      sysSensores,
+      sla.rate,
+      dpvOptimoPct,
+    );
+
     return {
       id_cultivo: cultivo.id_cultivo,
       id_sistema: cultivo.id_sistema,
@@ -621,10 +705,11 @@ export function computeCropTrafficLight(input: {
       sinInstalacion,
       lecturasValidas: sla.validCount,
       porcentajeEnRango: sla.rate,
-      dpvOptimoPct: vpd.bySystem.get(cultivo.id_sistema)?.dpvOptimoPct ?? null,
+      dpvOptimoPct,
       alertasCriticasActivas,
       semaforo,
       forzadoPorAlertaCritica: alertasCriticasActivas > 0,
+      ...(diagnosticoAccion ? { diagnosticoAccion } : {}),
     };
   });
 }

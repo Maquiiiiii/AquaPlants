@@ -457,6 +457,8 @@ export default function SecurityAudit({ profile }: SecurityAuditProps) {
   const [actionFilter, setActionFilter] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [currentPage, setCurrentPage] = useState<number>(1);
+  const [userSearchQuery, setUserSearchQuery] = useState<string>('');
+  const [userRoleFilter, setUserRoleFilter] = useState<'ALL' | UserRole>('ALL');
 
   const verifyNewMedicionIds = useCallback(
     async (ids: string[]) => {
@@ -796,6 +798,26 @@ export default function SecurityAudit({ profile }: SecurityAuditProps) {
     return Array.from(set).sort();
   }, [auditLogs]);
 
+  const instNameMap = useMemo(
+    () => new Map(instalaciones.map((inst) => [inst.id_sistema, inst.nombre])),
+    [instalaciones],
+  );
+
+  const hasActiveUserFilter = userSearchQuery.trim().length > 0 || userRoleFilter !== 'ALL';
+
+  const filteredUsers = useMemo(() => {
+    const q = normalizeMultiSearch(userSearchQuery.trim());
+    return usersList.filter((u) => {
+      if (userRoleFilter !== 'ALL' && u.rol !== userRoleFilter) return false;
+      if (!q) return true;
+      const instText = u.instalaciones_asignadas
+        .map((id) => `${id} ${instNameMap.get(id) ?? ''}`)
+        .join(' ');
+      const haystack = normalizeMultiSearch(`${u.nombre} ${u.email} ${u.rol} ${instText}`);
+      return haystack.includes(q);
+    });
+  }, [usersList, userSearchQuery, userRoleFilter, instNameMap]);
+
   const filteredLogs = useMemo(() => {
     const q = searchQuery
       .trim()
@@ -943,9 +965,65 @@ export default function SecurityAudit({ profile }: SecurityAuditProps) {
               </p>
             </div>
             <span className="inline-flex self-start rounded-full bg-[#F4F6F5] px-3 py-1 text-xs font-semibold text-slate-700 tabular-nums sm:self-auto">
-              {usersList.length} {usersList.length === 1 ? 'usuario' : 'usuarios'}
+              {hasActiveUserFilter
+                ? `${filteredUsers.length} de ${usersList.length} usuarios`
+                : `${usersList.length} ${usersList.length === 1 ? 'usuario' : 'usuarios'}`}
             </span>
           </div>
+
+          {usersList.length > 0 && (
+            <div className="mb-4 flex flex-col gap-2.5 sm:flex-row sm:items-center">
+              <div className="flex flex-1 items-center gap-2 rounded-xl bg-[#F4F6F5] px-3.5 py-2 focus-within:bg-[#ECF0EE]">
+                <Search className="h-4 w-4 shrink-0 text-slate-400" strokeWidth={2} />
+                <input
+                  type="text"
+                  value={userSearchQuery}
+                  onChange={(e) => setUserSearchQuery(e.target.value)}
+                  placeholder="Buscar por nombre, correo, rol o instalación..."
+                  aria-label="Buscar usuarios"
+                  className="min-w-0 flex-1 bg-transparent text-xs font-medium text-slate-800 placeholder:text-slate-400 focus:outline-none"
+                />
+                {userSearchQuery.length > 0 && (
+                  <button
+                    type="button"
+                    aria-label="Limpiar texto de búsqueda"
+                    onClick={() => setUserSearchQuery('')}
+                    className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-slate-400 transition-colors hover:bg-slate-200/70 hover:text-slate-700"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
+              </div>
+
+              <div className="w-full sm:w-44">
+                <CustomSelect
+                  value={userRoleFilter}
+                  ariaLabel="Filtrar por rol"
+                  onChange={(val) => setUserRoleFilter(val as 'ALL' | UserRole)}
+                  options={[
+                    { value: 'ALL', label: 'Todos' },
+                    { value: 'Administrador', label: 'Admin' },
+                    { value: 'Supervisor', label: 'Supervisor' },
+                    { value: 'Encargado de cultivo', label: 'Encargado' },
+                  ]}
+                />
+              </div>
+
+              {hasActiveUserFilter && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUserSearchQuery('');
+                    setUserRoleFilter('ALL');
+                  }}
+                  className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[#F4F6F5] px-3.5 py-2.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-200/70"
+                >
+                  <X className="h-3.5 w-3.5" />
+                  Limpiar
+                </button>
+              )}
+            </div>
+          )}
 
           {rbacFeedback && (
             <p
@@ -970,6 +1048,10 @@ export default function SecurityAudit({ profile }: SecurityAuditProps) {
             <p className="rounded-2xl border-0 bg-[#F4F6F5] px-4 py-6 text-center text-sm text-slate-500">
               No hay usuarios registrados para administrar.
             </p>
+          ) : filteredUsers.length === 0 ? (
+            <p className="rounded-2xl border-0 bg-[#F4F6F5] px-4 py-6 text-center text-sm text-slate-500">
+              No se encontraron usuarios que coincidan con la búsqueda
+            </p>
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full border-collapse text-left text-xs">
@@ -982,7 +1064,7 @@ export default function SecurityAudit({ profile }: SecurityAuditProps) {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {usersList.map((u) => {
+                  {filteredUsers.map((u) => {
                     const draft = usersDrafts[u.uid] ?? {
                       rol: u.rol,
                       instalaciones_asignadas: u.instalaciones_asignadas,

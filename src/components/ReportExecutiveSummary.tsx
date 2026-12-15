@@ -91,6 +91,19 @@ function CropTrafficRowCard({ row }: { row: CropTrafficLightRow }) {
           {row.instalacionNombre} · {row.estado}
           {row.diasDesdeSiembra !== null ? ` · Día ${row.diasDesdeSiembra}` : ''}
         </p>
+
+        {(row.semaforo === 'rojo' || row.semaforo === 'ambar') && row.diagnosticoAccion && (
+          <p
+            className={`mt-1 inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1 text-xs font-semibold ${
+              row.semaforo === 'rojo'
+                ? 'bg-[#FAD5CE]/70 text-[#5C1D16]'
+                : 'bg-[#F3E5D8]/80 text-[#5C3419]'
+            }`}
+          >
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+            <span>{row.diagnosticoAccion}</span>
+          </p>
+        )}
       </div>
 
       <div className="grid grid-cols-3 gap-3 sm:text-right">
