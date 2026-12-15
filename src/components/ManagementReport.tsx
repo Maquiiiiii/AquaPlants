@@ -688,9 +688,9 @@ export default function ManagementReport({
   const operationStable = alertSummary.activas === 0;
 
   return (
-    <section className="view-stagger print-only-container space-y-6 print:mb-0 print:px-[14mm] print:py-[12mm]">
+    <section className="view-stagger print-only-container space-y-6 print:mb-0 print:space-y-4">
       {/* Encabezado editorial exclusivo para impresión / PDF */}
-      <div className="mb-6 hidden flex-col items-center text-center print:flex">
+      <div className="mb-4 hidden flex-col items-center text-center print:flex">
         <p className="text-lg font-bold tracking-tight text-[#1B432C]">AquaPlants · AquaBrain</p>
         <p className="mt-0.5 text-xs font-medium tracking-wide text-slate-500">
           Monitoreo y Gestión Agrícola
@@ -870,7 +870,7 @@ export default function ManagementReport({
       )}
 
       {/* Plan vs. Real por Ciclo de Cultivo */}
-      <div className="print-break-inside-avoid rounded-3xl border-0 bg-white p-6 shadow-[0_2px_12px_rgba(15,23,42,0.03)]">
+      <div className="rounded-3xl border-0 bg-white p-6 shadow-[0_2px_12px_rgba(15,23,42,0.03)]">
         <div className="flex flex-col justify-between gap-2 sm:flex-row sm:items-center">
           <h3 className="text-base font-semibold text-slate-900">
             Plan vs. Real por Ciclo de Cultivo ({planVsRealRows.length})
@@ -961,7 +961,7 @@ export default function ManagementReport({
       </div>
 
       {/* 1. Resumen Operativo por Instalación */}
-      <div className="print-break-inside-avoid rounded-3xl border-0 bg-white p-6 shadow-[0_2px_12px_rgba(15,23,42,0.03)]">
+      <div className="rounded-3xl border-0 bg-white p-6 shadow-[0_2px_12px_rgba(15,23,42,0.03)]">
         <h3 className="text-base font-semibold text-slate-900">
           1. Resumen Operativo por Instalación
         </h3>
@@ -1033,7 +1033,7 @@ export default function ManagementReport({
       </div>
 
       {/* 2. Estadísticas por Variable Monitoreada */}
-      <div className="print-break-inside-avoid rounded-3xl border-0 bg-white p-6 shadow-[0_2px_12px_rgba(15,23,42,0.03)]">
+      <div className="rounded-3xl border-0 bg-white p-6 shadow-[0_2px_12px_rgba(15,23,42,0.03)]">
         <h3 className="text-base font-semibold text-slate-900">
           2. Estadísticas por Variable Monitoreada
         </h3>
@@ -1105,7 +1105,7 @@ export default function ManagementReport({
       </div>
 
       {/* 3. Indicadores de Gestión de Alertas */}
-      <div className="print-break-inside-avoid rounded-3xl border-0 bg-white p-6 shadow-[0_2px_12px_rgba(15,23,42,0.03)]">
+      <div className="rounded-3xl border-0 bg-white p-6 shadow-[0_2px_12px_rgba(15,23,42,0.03)]">
         <h3 className="text-base font-semibold text-slate-900">
           3. Indicadores de Gestión de Alertas
         </h3>
@@ -1245,7 +1245,7 @@ export default function ManagementReport({
       </div>
 
       {/* 4. Control y Trazabilidad Operativa */}
-      <div className="print-break-inside-avoid rounded-3xl border-0 bg-white p-6 shadow-[0_2px_12px_rgba(15,23,42,0.03)] print:mb-0">
+      <div className="rounded-3xl border-0 bg-white p-6 shadow-[0_2px_12px_rgba(15,23,42,0.03)] print:mb-0">
         <div className="flex items-center gap-2">
           <ShieldCheck className="h-4 w-4 text-[#00753A]" />
           <h3 className="text-base font-semibold text-slate-900">
@@ -1337,7 +1337,7 @@ export default function ManagementReport({
       </div>
 
       {/* 6. Salud Operativa de Alertas y MTTR */}
-      <div className="print-break-inside-avoid rounded-3xl border-0 bg-white p-6 shadow-[0_2px_12px_rgba(15,23,42,0.03)]">
+      <div className="rounded-3xl border-0 bg-white p-6 shadow-[0_2px_12px_rgba(15,23,42,0.03)]">
         <h3 className="text-base font-semibold text-slate-900">
           6. Salud Operativa de Alertas y MTTR (n = {mttrStats.n} resueltas)
         </h3>
@@ -1377,7 +1377,7 @@ export default function ManagementReport({
           </div>
         </div>
 
-        <div className="mt-5 h-[260px] w-full">
+        <div className="print-break-inside-avoid mt-5 h-[260px] w-full">
           <ResponsiveContainer width="100%" height="100%">
             <BarChart data={rootCauseData}>
               <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
@@ -1440,7 +1440,7 @@ export default function ManagementReport({
       </div>
 
       {/* 7. Tabla de Trazabilidad de Alertas Resueltas */}
-      <div className="print-break-inside-avoid rounded-3xl border-0 bg-white p-6 shadow-[0_2px_12px_rgba(15,23,42,0.03)] print:mb-0">
+      <div className="rounded-3xl border-0 bg-white p-6 shadow-[0_2px_12px_rgba(15,23,42,0.03)] print:mb-0">
         <h3 className="text-base font-semibold text-slate-900">
           7. Trazabilidad de Alertas Resueltas ({resolvedAlertsTrace.length})
         </h3>

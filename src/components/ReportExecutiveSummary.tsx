@@ -64,65 +64,65 @@ function CropTrafficRowCard({ row }: { row: CropTrafficLightRow }) {
   const badge = getTrafficLightBadge(row.semaforo);
 
   return (
-    <div className="print-break-inside-avoid flex flex-col justify-between gap-3 rounded-2xl bg-[#F8FAF9] p-4 sm:flex-row sm:items-center">
-      <div className="space-y-1">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-[#E3EFE8] px-2.5 py-0.5 text-sm font-semibold text-[#005A2B]">
-            <Sprout className="h-3.5 w-3.5 shrink-0" strokeWidth={2} />
+    <div className="print-break-inside-avoid flex flex-col justify-between gap-3 rounded-2xl bg-[#F8FAF9] p-4 sm:flex-row sm:items-center print:gap-1.5 print:p-2.5 print:text-xs">
+      <div className="space-y-1 print:space-y-0.5">
+        <div className="flex flex-wrap items-center gap-2 print:gap-1">
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-[#E3EFE8] px-2.5 py-0.5 text-sm font-semibold text-[#005A2B] print:px-2 print:text-xs">
+            <Sprout className="h-3.5 w-3.5 shrink-0 print:h-3 print:w-3" strokeWidth={2} />
             {row.nombre_planta}
           </span>
-          <span className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold ${badge.className}`}>
+          <span className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold print:px-2 print:text-[10px] ${badge.className}`}>
             {badge.label}
           </span>
           {row.forzadoPorAlertaCritica && (
-            <span className="inline-flex items-center gap-1 rounded-full bg-[#FDF7F7] px-2.5 py-0.5 text-[11px] font-semibold text-[#9E2A2B]">
+            <span className="inline-flex items-center gap-1 rounded-full bg-[#FDF7F7] px-2.5 py-0.5 text-[11px] font-semibold text-[#9E2A2B] print:px-2 print:text-[10px]">
               <AlertTriangle className="h-3 w-3" />
               Alerta crítica activa
             </span>
           )}
           {row.sinInstalacion && (
-            <span className="inline-flex rounded-full bg-[#EBEEEC] px-2.5 py-0.5 text-[11px] font-medium text-[#4B5852]">
+            <span className="inline-flex rounded-full bg-[#EBEEEC] px-2.5 py-0.5 text-[11px] font-medium text-[#4B5852] print:px-2 print:text-[10px]">
               Sin instalación asignada
             </span>
           )}
         </div>
 
-        <p className="text-xs font-medium text-[#3F4D46] tabular-nums">
+        <p className="text-xs font-medium text-[#3F4D46] tabular-nums print:text-[11px]">
           {row.instalacionNombre} · {row.estado}
           {row.diasDesdeSiembra !== null ? ` · Día ${row.diasDesdeSiembra}` : ''}
         </p>
 
         {(row.semaforo === 'rojo' || row.semaforo === 'ambar') && row.diagnosticoAccion && (
           <p
-            className={`mt-1 inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1 text-xs font-semibold ${
+            className={`mt-1 inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1 text-xs font-semibold print:px-2 print:py-0.5 print:text-[10px] ${
               row.semaforo === 'rojo'
                 ? 'bg-[#FAD5CE]/70 text-[#5C1D16]'
                 : 'bg-[#F3E5D8]/80 text-[#5C3419]'
             }`}
           >
-            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0 print:h-3 print:w-3" />
             <span>{row.diagnosticoAccion}</span>
           </p>
         )}
       </div>
 
-      <div className="grid grid-cols-3 gap-3 sm:text-right">
+      <div className="grid grid-cols-3 gap-3 sm:text-right print:gap-2">
         <div>
-          <p className="text-[11px] font-medium text-slate-500">% En rango</p>
-          <p className="text-sm font-bold text-slate-900 tabular-nums">
+          <p className="text-[11px] font-medium text-slate-500 print:text-[10px]">% En rango</p>
+          <p className="text-sm font-bold text-slate-900 tabular-nums print:text-xs">
             {row.porcentajeEnRango !== null ? `${row.porcentajeEnRango}%` : '—'}
           </p>
         </div>
         <div>
-          <p className="text-[11px] font-medium text-slate-500">DPV óptimo</p>
-          <p className="text-sm font-bold text-slate-900 tabular-nums">
+          <p className="text-[11px] font-medium text-slate-500 print:text-[10px]">DPV óptimo</p>
+          <p className="text-sm font-bold text-slate-900 tabular-nums print:text-xs">
             {row.dpvOptimoPct !== null ? `${row.dpvOptimoPct}%` : 'Sin datos de DPV'}
           </p>
         </div>
         <div>
-          <p className="text-[11px] font-medium text-slate-500">Críticas activas</p>
+          <p className="text-[11px] font-medium text-slate-500 print:text-[10px]">Críticas activas</p>
           <p
-            className={`text-sm font-bold tabular-nums ${
+            className={`text-sm font-bold tabular-nums print:text-xs ${
               row.alertasCriticasActivas > 0 ? 'text-[#9E2A2B]' : 'text-[#1B432C]'
             }`}
           >
@@ -234,50 +234,8 @@ export default function ReportExecutiveSummary({
         </div>
       </div>
 
-      {/* Bloque C — Semáforo por Cultivo */}
-      <div className="print-break-inside-avoid rounded-3xl bg-white p-6 shadow-[0_2px_12px_rgba(15,23,42,0.03)]">
-        <div className="flex flex-col justify-between gap-2 sm:flex-row sm:items-center">
-          <div className="flex items-center gap-2">
-            <Activity className="h-4 w-4 text-[#00753A]" strokeWidth={1.75} />
-            <h3 className="text-base font-semibold text-slate-900">
-              Semáforo Operativo por Cultivo ({trafficLight.length})
-            </h3>
-          </div>
-          <p className="text-xs font-medium text-slate-500 tabular-nums">
-            ≥ 90% Óptimo · 70–89.9% Atención · &lt; 70% o Crítica activa: Riesgo
-          </p>
-        </div>
-
-        {trafficLight.length === 0 ? (
-          <p className="mt-4 rounded-2xl bg-[#F4F6F5] px-4 py-6 text-center text-sm text-slate-600">
-            No hay cultivos registrados en el alcance seleccionado.
-          </p>
-        ) : (
-          <div className="mt-4 space-y-2.5">
-            {linkedCrops.map((row) => (
-              <CropTrafficRowCard key={row.id_cultivo} row={row} />
-            ))}
-
-            {unlinkedCrops.length > 0 && (
-              <div className="mt-3 space-y-2 pt-2">
-                <p className="text-xs font-semibold tracking-wider text-slate-500 uppercase">
-                  Cultivos sin instalación asignada ({unlinkedCrops.length})
-                </p>
-                {unlinkedCrops.map((row) => (
-                  <CropTrafficRowCard key={row.id_cultivo} row={row} />
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-
-        <p className="mt-3 text-[11px] text-slate-500">
-          Nota: El DPV histórico se estima con temperatura del aire y humedad relativa emparejadas en ventana de 5 min; el % En rango se evalúa contra los umbrales vigentes de cada sensor.
-        </p>
-      </div>
-
-      {/* Bloque D — Confiabilidad de Datos */}
-      <div className="print-break-inside-avoid rounded-3xl bg-white p-5 shadow-[0_2px_12px_rgba(15,23,42,0.03)]">
+      {/* Bloque D — Confiabilidad de Datos (cierra Página 1 en impresión) */}
+      <div className="print-break-inside-avoid rounded-3xl bg-white p-5 shadow-[0_2px_12px_rgba(15,23,42,0.03)] print:break-after-page">
         <div className="flex flex-col justify-between gap-3 lg:flex-row lg:items-center">
           <div className="flex items-center gap-2">
             <Database className="h-4 w-4 text-[#00753A]" strokeWidth={1.75} />
@@ -321,6 +279,48 @@ export default function ReportExecutiveSummary({
               .
             </>
           )}
+        </p>
+      </div>
+
+      {/* Bloque C — Semáforo por Cultivo */}
+      <div className="rounded-3xl bg-white p-6 shadow-[0_2px_12px_rgba(15,23,42,0.03)] print:p-4">
+        <div className="flex flex-col justify-between gap-2 sm:flex-row sm:items-center">
+          <div className="flex items-center gap-2">
+            <Activity className="h-4 w-4 text-[#00753A]" strokeWidth={1.75} />
+            <h3 className="text-base font-semibold text-slate-900">
+              Semáforo Operativo por Cultivo ({trafficLight.length})
+            </h3>
+          </div>
+          <p className="text-xs font-medium text-slate-500 tabular-nums print:text-[10px]">
+            ≥ 90% Óptimo · 70–89.9% Atención · &lt; 70% o Crítica activa: Riesgo
+          </p>
+        </div>
+
+        {trafficLight.length === 0 ? (
+          <p className="mt-4 rounded-2xl bg-[#F4F6F5] px-4 py-6 text-center text-sm text-slate-600">
+            No hay cultivos registrados en el alcance seleccionado.
+          </p>
+        ) : (
+          <div className="mt-4 space-y-2.5 print:mt-3 print:grid print:grid-cols-2 print:gap-2 print:space-y-0">
+            {linkedCrops.map((row) => (
+              <CropTrafficRowCard key={row.id_cultivo} row={row} />
+            ))}
+
+            {unlinkedCrops.length > 0 && (
+              <div className="mt-3 space-y-2 pt-2 print:col-span-2 print:mt-1 print:grid print:grid-cols-2 print:gap-2 print:space-y-0">
+                <p className="text-xs font-semibold tracking-wider text-slate-500 uppercase print:col-span-2">
+                  Cultivos sin instalación asignada ({unlinkedCrops.length})
+                </p>
+                {unlinkedCrops.map((row) => (
+                  <CropTrafficRowCard key={row.id_cultivo} row={row} />
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        <p className="mt-3 text-[11px] text-slate-500 print:text-[10px]">
+          Nota: El DPV histórico se estima con temperatura del aire y humedad relativa emparejadas en ventana de 5 min; el % En rango se evalúa contra los umbrales vigentes de cada sensor.
         </p>
       </div>
     </div>
