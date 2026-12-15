@@ -699,12 +699,12 @@ export default function DashboardMonitor({
   const dragStartClientXRef = useRef(0);
   const dragDistanceRef = useRef(0);
   const lastPointerRelRef = useRef<{ x: number; y: number }>({ x: 120, y: 120 });
+  const pinnedCardRef = useRef<HTMLDivElement | null>(null);
   const [pinnedTooltip, setPinnedTooltip] = useState<{
     point: ChartPoint;
     x: number;
     y: number;
     openUpward: boolean;
-    alignRight: boolean;
   } | null>(null);
   const [drilldownPoint, setDrilldownPoint] = useState<DrilldownPointInfo | null>(null);
   const { shouldRender: isDrilldownMounted, isClosing: isDrilldownClosing } =
@@ -1638,25 +1638,56 @@ export default function DashboardMonitor({
         setPinnedTooltip(null);
       }
     };
+    const handleScroll = (e: Event) => {
+      const target = e.target as Node | null;
+      if (target && pinnedCardRef.current?.contains(target)) {
+        return;
+      }
+      setPinnedTooltip(null);
+    };
+    const handleResize = () => setPinnedTooltip(null);
+
     window.addEventListener('keydown', handleEsc);
-    return () => window.removeEventListener('keydown', handleEsc);
+    window.addEventListener('scroll', handleScroll, true);
+    window.addEventListener('resize', handleResize);
+    return () => {
+      window.removeEventListener('keydown', handleEsc);
+      window.removeEventListener('scroll', handleScroll, true);
+      window.removeEventListener('resize', handleResize);
+    };
   }, [pinnedTooltip]);
 
   function pinTooltipAtPoint(point: ChartPoint, coord?: { x?: number; y?: number }) {
     const container = chartContainerRef.current;
-    const width = container?.clientWidth ?? 600;
-    const height = container?.clientHeight ?? 288;
+    const rect = container?.getBoundingClientRect();
+    const width = rect?.width ?? 600;
+    const height = rect?.height ?? 288;
     const rawX = typeof coord?.x === 'number' ? coord.x : lastPointerRelRef.current.x;
     const rawY = typeof coord?.y === 'number' ? coord.y : lastPointerRelRef.current.y;
-    const x = Math.max(12, Math.min(rawX, Math.max(12, width - 12)));
-    const y = Math.max(12, Math.min(rawY, Math.max(12, height - 12)));
+
+    const clientX = (rect?.left ?? 0) + Math.max(12, Math.min(rawX, Math.max(12, width - 12)));
+    const clientY = (rect?.top ?? 0) + Math.max(12, Math.min(rawY, Math.max(12, height - 12)));
+
+    const cardWidth = 288;
+    const cardHeightEst = 300;
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+
+    const preferLeft = clientX + 12 + cardWidth > vw - 12;
+    const x = preferLeft
+      ? Math.max(12, clientX - 12 - cardWidth)
+      : Math.min(vw - cardWidth - 12, clientX + 12);
+
+    const openUpward = clientY + 12 + cardHeightEst > vh - 12 || rawY > height / 2;
+    const y = openUpward
+      ? Math.max(12 + cardHeightEst, clientY - 10)
+      : Math.min(vh - cardHeightEst - 12, Math.max(12, clientY + 10));
 
     setPinnedTooltip({
       point,
       x,
       y,
-      openUpward: y > height / 2,
-      alignRight: x > width * 0.58,
+      openUpward,
     });
   }
 
@@ -2496,7 +2527,7 @@ export default function DashboardMonitor({
       {/* 3. GRÁFICO DE LÍNEAS EN RECHARTS CON IDENTIDAD AQUAPLANTS (CONTROLES 100% LOCALES) */}
       <section
         ref={telemetryRef}
-        className="relative overflow-visible rounded-3xl bg-white p-5 shadow-[0_2px_12px_rgba(15,23,42,0.03)]"
+        className="relative z-30 overflow-visible rounded-3xl bg-white p-5 shadow-[0_2px_12px_rgba(15,23,42,0.03)]"
       >
         <div className="mb-4 flex flex-col gap-3">
           {/* Fila 1: Título + unidad a la izquierda; Selector de sensor (o badge h-10) + ventana temporal a la derecha */}
@@ -3182,31 +3213,33 @@ export default function DashboardMonitor({
                 )}
               </AreaChart>
             </ResponsiveContainer>
-            {pinnedTooltip && (
-              <div
-                onMouseDown={(e) => e.stopPropagation()}
-                onClick={(e) => e.stopPropagation()}
-                style={{
-                  position: 'absolute',
-                  left: pinnedTooltip.x,
-                  top: pinnedTooltip.y,
-                  transform: `translate(${pinnedTooltip.alignRight ? 'calc(-100% - 10px)' : '10px'}, ${
-                    pinnedTooltip.openUpward ? 'calc(-100% - 10px)' : '10px'
-                  })`,
-                }}
-                className="z-50"
-              >
-                <TelemetryTooltipCard
-                  point={pinnedTooltip.point}
-                  isPinned={true}
-                  onUnpin={() => setPinnedTooltip(null)}
-                  onSelectPoint={(pt, sensorId) => {
-                    setPinnedTooltip(null);
-                    openDrilldownFromPoint(pt, sensorId);
+            {pinnedTooltip &&
+              typeof document !== 'undefined' &&
+              createPortal(
+                <div
+                  ref={pinnedCardRef}
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onClick={(e) => e.stopPropagation()}
+                  style={{
+                    position: 'fixed',
+                    left: pinnedTooltip.x,
+                    top: pinnedTooltip.y,
+                    transform: pinnedTooltip.openUpward ? 'translateY(-100%)' : undefined,
                   }}
-                />
-              </div>
-            )}
+                  className="z-[9999]"
+                >
+                  <TelemetryTooltipCard
+                    point={pinnedTooltip.point}
+                    isPinned={true}
+                    onUnpin={() => setPinnedTooltip(null)}
+                    onSelectPoint={(pt, sensorId) => {
+                      setPinnedTooltip(null);
+                      openDrilldownFromPoint(pt, sensorId);
+                    }}
+                  />
+                </div>,
+                document.body,
+              )}
           </div>
         )}
       </section>
@@ -3214,7 +3247,7 @@ export default function DashboardMonitor({
       {/* 5. TABLA DE HISTÓRICO DE MEDICIONES */}
       <section
         ref={measurementsRef}
-        className="rounded-3xl bg-white shadow-[0_2px_12px_rgba(15,23,42,0.03)]"
+        className="relative z-10 rounded-3xl bg-white shadow-[0_2px_12px_rgba(15,23,42,0.03)]"
       >
         <div className="flex flex-col justify-between gap-3 border-b border-slate-100 px-6 py-4 sm:flex-row sm:items-center">
           <div className="flex items-center gap-2">
